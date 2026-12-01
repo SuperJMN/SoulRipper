@@ -24,15 +24,15 @@ public class WireTests
     public void Consumer_rules_cross_the_worker_boundary()
     {
         var rule = new ConsumerRule(0x00C9, 0xC11B, 0x88);
-        var ctx = new ProbeContext(new ushort[] { 0x823F }, 0x01F0, 0x01FF, new ushort[] { 0x00C9 },
+        var ctx = new ProbeContext(new uint[] { 0x823F }, 0x01F0, 0x01FF, new uint[] { 0x00C9 },
             null, new(), 12345UL, new[] { rule });
-        var report = new AddressReport(0x00C9, 0x88, new() { new Response(0x01, 42UL, true, true) }, new ushort[] { 0xC11B });
+        var report = new AddressReport(0x00C9, 0x88, new() { new Response(0x01, 42UL, true, true) }, new uint[] { 0xC11B });
 
         var decodedCtx = Wire.DecodeContext(JsonNode.Parse(Wire.Encode(ctx).ToJsonString())!);
         var decodedReport = Wire.DecodeAddress(JsonNode.Parse(Wire.Encode(report).ToJsonString())!);
 
         Assert.Equal(new[] { rule }, decodedCtx.Consumers);
-        Assert.Equal(new ushort[] { 0xC11B }, decodedReport.Consumers);
+        Assert.Equal(new uint[] { 0xC11B }, decodedReport.Consumers);
     }
 
     [Fact]
@@ -57,15 +57,15 @@ public class WireTests
     public void Call_mode_and_driver_reads_cross_the_worker_boundary()
     {
         var banks = new[] { new DriverBank(0x849E, 0xEA40008Du) };
-        var ctx = new ProbeContext(new ushort[] { 0x8155 }, 0x01F0, 0x01FF, new ushort[] { 0xF859 },
-            null, new(), 99UL, CallMode: true, DriverReads: new ushort[] { 0x0600, 0x0066 }, DriverBanks: banks);
+        var ctx = new ProbeContext(new uint[] { 0x8155 }, 0x01F0, 0x01FF, new uint[] { 0xF859 },
+            null, new(), 99UL, CallMode: true, DriverReads: new uint[] { 0x0600, 0x0066 }, DriverBanks: banks);
         var report = new AddressReport(0xF859, 0, new() { new Response(0x00, 11UL, true, true) }, IsCall: true);
 
         var decodedCtx = Wire.DecodeContext(JsonNode.Parse(Wire.Encode(ctx).ToJsonString())!);
         var decodedReport = Wire.DecodeAddress(JsonNode.Parse(Wire.Encode(report).ToJsonString())!);
 
         Assert.True(decodedCtx.CallMode);
-        Assert.Equal(new ushort[] { 0x0600, 0x0066 }, decodedCtx.DriverReads);
+        Assert.Equal(new uint[] { 0x0600, 0x0066 }, decodedCtx.DriverReads);
         Assert.Equal(banks, decodedCtx.DriverBanks);
         Assert.True(decodedReport.IsCall);
         Assert.False(decodedReport.IsTrigger);

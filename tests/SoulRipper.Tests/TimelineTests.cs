@@ -2,9 +2,9 @@ namespace SoulRipper.Tests;
 
 public sealed class TimelineTests
 {
-    private static readonly (ushort, byte)[] Idle = { (0x4017, 0xFF), (0x4015, 0x0F) };
+    private static readonly (uint, byte)[] Idle = { (0x4017, 0xFF), (0x4015, 0x0F) };
 
-    private static Timeline Of(params (ushort, byte)[][] frames)
+    private static Timeline Of(params (uint, byte)[][] frames)
     {
         var timeline = new Timeline();
         foreach (var frame in frames)
@@ -16,9 +16,9 @@ public sealed class TimelineTests
     public void Writes_the_reference_also_makes_are_not_new()
     {
         var reference = Of(Idle, Idle);
-        var capture = Of(Idle, Idle.Append(((ushort)0x4000, (byte)0x9F)).ToArray());
+        var capture = Of(Idle, Idle.Append(((uint)0x4000, (byte)0x9F)).ToArray());
 
-        Assert.Equal(new (ushort, byte)[] { (0x4000, 0x9F) }, capture.DiffFrame(1, reference));
+        Assert.Equal(new (uint, byte)[] { (0x4000, 0x9F) }, capture.DiffFrame(1, reference));
     }
 
     // SMB2's title music ends after 28 s, past the 15 s reference: the idle
@@ -51,8 +51,8 @@ public sealed class TimelineTests
     public void Past_the_reference_writes_the_idle_driver_does_not_make_are_new()
     {
         var reference = Of(Idle, Idle);
-        var capture = Of(Idle, Idle, Idle, Idle.Append(((ushort)0x4000, (byte)0x9F)).ToArray());
+        var capture = Of(Idle, Idle, Idle, Idle.Append(((uint)0x4000, (byte)0x9F)).ToArray());
 
-        Assert.Equal(new (ushort, byte)[] { (0x4000, 0x9F) }, capture.DiffFrame(3, reference));
+        Assert.Equal(new (uint, byte)[] { (0x4000, 0x9F) }, capture.DiffFrame(3, reference));
     }
 }

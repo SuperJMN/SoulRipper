@@ -15,7 +15,7 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
     // How the base state was silenced, if it was.
     public string? Rebased { get; private set; }
     public int CandidateCount { get; private set; }
-    public IReadOnlyList<ushort> ApuWriterPcs { get; private set; } = Array.Empty<ushort>();
+    public IReadOnlyList<uint> ApuWriterPcs { get; private set; } = Array.Empty<uint>();
     public IReadOnlyList<AddressReport> Addresses { get; private set; } = Array.Empty<AddressReport>();
 
     // `queues` skips the search and probes only those bytes; `extra` adds
@@ -23,24 +23,24 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
     // `analysis` locates the driver from another state, for a base state
     // where it is idle; `idleState` is a state where the driver is idle, to
     // silence it.
-    public List<Sound> Run(IReadOnlyList<ushort>? queues = null, IReadOnlyList<ushort>? extra = null,
+    public List<Sound> Run(IReadOnlyList<uint>? queues = null, IReadOnlyList<uint>? extra = null,
         Analysis? analysis = null, object? idleState = null)
     {
-        var (apuPcs, minSp, maxSp, candidates, driverBanks) = analysis ?? local.Analyze();
+        var (apuPcs, minSp, maxSp, candidates, driverBanks, driverTouched) = analysis ?? local.Analyze();
         ApuWriterPcs = apuPcs;
         if (apuPcs.Length == 0)
             log("warning: the driver wrote no sound registers during analysis; probing all RAM it touched");
-        candidates = queues?.ToList() ?? candidates.Union(extra ?? Array.Empty<ushort>()).ToList();
+        candidates = queues?.ToList() ?? candidates.Union(extra ?? Array.Empty<uint>()).ToList();
         CandidateCount = candidates.Count;
-        log($"driver: {apuPcs.Length} sound-writing PCs ({string.Join(" ", apuPcs.Take(8).Select(p => p.ToString("X4")))}), " +
+        log($"driver: {apuPcs.Length} sound-writing PCs ({string.Join(" ", apuPcs.Take(8).Select(Sound.FormatAddress))}), " +
             $"{candidates.Count} candidate bytes");
 
-        var ctx = Applied(new ProbeContext(apuPcs, minSp, maxSp, Array.Empty<ushort>(), null, new(), 0,
-            DriverBanks: driverBanks));
+        var ctx = Applied(new ProbeContext(apuPcs, minSp, maxSp, Array.Empty<uint>(), null, new(), 0,
+            DriverReads: driverTouched ?? candidates.ToArray(), DriverBanks: driverBanks));
         var ramAddresses = Sweep(ctx, candidates);
         Addresses = ramAddresses;
         var triggers = ramAddresses.Where(a => a.IsTrigger).ToList();
-        log($"triggers: {string.Join(", ", triggers.Select(t => $"{t.Address:X4} ({t.Responses.Count} values)"))}");
+        log($"triggers: {string.Join(", ", triggers.Select(t => $"{Sound.FormatAddress(t.Address)} ({t.Responses.Count} values)"))}");
 
         var ramSilent = false;
         string? ramRebased = null;
@@ -91,10 +91,17 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
 
         // Even when RAM was silent or rebased, a false mode/pause flag in RAM
         // (Mr. Gimmick $0071 re-playing the title theme as 4 jingles with 0
-        // looping music) or an SFX-only queue can hide a real sound routine, so
-        // fall back to routines whenever RAM found fewer than two looping music
-        // tracks.
-        if (queues is null && sounds.Count(x => x.Kind == "music") < 2)
+        // looping music) or an unsilenced SFX-only RAM queue (Terminator 2's
+        // $03C9, where background music bleeds into differential captures as
+        // false looping "music" while real music lives on routine $C79D with
+        // far more responses) can hide a sound routine. Only run the extra
+        // routine capture on unsilenced RAM when rebasing is enabled and the
+        // probed routines actually expose more distinct responses than RAM.
+        var ramDistinct = triggers.SelectMany(t => t.Responses.Select(r => r.Signature)).Distinct().Count();
+        var routinesWider = s.Rebase && !ramSilent && routineProbe is not null
+            && (routineProbe.Silent
+                || routineProbe.Triggers.SelectMany(t => t.Responses.Select(r => r.Signature)).Distinct().Count() > ramDistinct);
+        if (queues is null && (sounds.Count(x => x.Kind == "music") < 2 || routinesWider))
         {
             if (!triedRoutines)
                 routineProbe = ProbeRoutines(apuPcs, minSp, maxSp, candidates, driverBanks, idleState);
@@ -121,18 +128,18 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
         ProbeContext Ctx, List<AddressReport> Triggers, List<AddressReport> Addresses,
         string? Rebased, bool Silent, List<Sound>? Sounds = null);
 
-    private RoutineProbe? ProbeRoutines(ushort[] apuPcs, int minSp, int maxSp, List<ushort> candidates,
+    private RoutineProbe? ProbeRoutines(uint[] apuPcs, long minSp, long maxSp, List<uint> candidates,
         DriverBank[]? driverBanks, object? idleState)
     {
         var routines = local.Machine.RoutineCandidates();
         if (routines.Count == 0)
             return null;
         log($"probing {routines.Count} sound routine candidates");
-        var callCtx = Applied(new ProbeContext(apuPcs, minSp, maxSp, Array.Empty<ushort>(), null, new(), 0,
+        var callCtx = Applied(new ProbeContext(apuPcs, minSp, maxSp, Array.Empty<uint>(), null, new(), 0,
             CallMode: true, DriverReads: candidates.ToArray(), DriverBanks: driverBanks));
         var callAddresses = Sweep(callCtx, routines);
         var callTriggers = callAddresses.Where(a => a.IsTrigger).ToList();
-        log($"routine triggers: {string.Join(", ", callTriggers.Select(t => $"{t.Address:X4} ({t.Responses.Count} values)"))}");
+        log($"routine triggers: {string.Join(", ", callTriggers.Select(t => $"{Sound.FormatAddress(t.Address)} ({t.Responses.Count} values)"))}");
         if (callTriggers.Count == 0)
             return null;
         callCtx = Applied(callCtx with { Guarded = callTriggers.Select(t => t.Address).ToArray() });
@@ -159,10 +166,10 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
         return applied with { BaseChecksum = local.Apply(applied) };
     }
 
-    private List<AddressReport> Sweep(ProbeContext ctx, IReadOnlyList<ushort> addresses)
+    private List<AddressReport> Sweep(ProbeContext ctx, IReadOnlyList<uint> addresses)
     {
         var done = 0;
-        return pool.Map("sweep", ctx, addresses.Select(a => (JsonNode?)a).ToList(), (_, _) =>
+        return pool.Map("sweep", ctx, addresses.Select(a => (JsonNode?)(long)a).ToList(), (_, _) =>
             {
                 if (++done % 64 == 0) log($"  probed {done}/{addresses.Count}");
             })
@@ -190,7 +197,7 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
             .ToList();
 
         (ProbeContext Ctx, List<AddressReport> Triggers, List<AddressReport> Addresses, string? Rebased, bool Silent)? TrySilencers(
-            IEnumerable<(string Name, IReadOnlyList<(ushort Address, byte Value)> Pokes, ushort? Source)> candidates)
+            IEnumerable<(string Name, IReadOnlyList<(uint Address, byte Value)> Pokes, uint? Source)> candidates)
         {
             foreach (var (name, pokes, source) in candidates)
             {
@@ -217,7 +224,7 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
                 if (!DriverAlive(source, triggers, surviving))
                 {
                     log($"  {name} silences by breaking the driver " +
-                        $"({string.Join(", ", resweep.Select(r => $"{r.Address:X4}: {r.Responses.Count}"))}); skipped");
+                        $"({string.Join(", ", resweep.Select(r => $"{Sound.FormatAddress(r.Address)}: {r.Responses.Count}"))}); skipped");
                     continue;
                 }
 
@@ -249,7 +256,7 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
             return null;
         }
 
-        List<(string, IReadOnlyList<(ushort, byte)>, ushort?)> SilencersIn(List<(ushort Address, byte Value)> batch, int limit)
+        List<(string, IReadOnlyList<(uint, byte)>, uint?)> SilencersIn(List<(uint Address, byte Value)> batch, int limit)
         {
             if (batch.Count == 0 || limit <= 0) return new();
             var silent = pool.Map("silent", ctx, batch.Select(t => (JsonNode?)ProberOps.Request(t.Address, t.Value)).ToList());
@@ -259,8 +266,8 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
                 .GroupBy(t => t.Address)
                 .SelectMany(g => g.OrderBy(t => StopPriority(t.Value)).Select((t, rank) => (Test: t, Rank: rank)))
                 .OrderBy(x => StopPriority(x.Test.Value)).ThenBy(x => x.Rank).Take(limit)
-                .Select(x => ($"{x.Test.Address:X4} = {x.Test.Value:X2}",
-                    (IReadOnlyList<(ushort, byte)>)new[] { x.Test }, (ushort?)x.Test.Address))
+                .Select(x => ($"{Sound.FormatAddress(x.Test.Address)} = {x.Test.Value:X2}",
+                    (IReadOnlyList<(uint, byte)>)new[] { x.Test }, (uint?)x.Test.Address))
                 .ToList();
         }
 
@@ -270,12 +277,12 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
         // spend minutes proving none of their values stop the music.
         const int maxSingleByteSilencers = 6;
         const int maxSlowSilenceProbes = 64;
-        var commonStops = distinct.Where(t => StopPriority(t.Value) < 4).ToList();
+        var commonStops = distinct.Where(t => StopPriority(t.Value) < 7).ToList();
         var fastCandidates = SilencersIn(commonStops, maxSingleByteSilencers);
         if (TrySilencers(fastCandidates) is { } fast)
             return fast;
 
-        var rest = SampleForSilence(distinct.Where(t => StopPriority(t.Value) >= 4).ToList(), maxSlowSilenceProbes);
+        var rest = SampleForSilence(distinct.Where(t => StopPriority(t.Value) >= 7).ToList(), maxSlowSilenceProbes);
         var fallback = SilencersIn(rest, maxSingleByteSilencers - fastCandidates.Count);
         if (!ctx.CallMode)
         {
@@ -294,7 +301,7 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
         return (Applied(ctx with { Rebase = null }), triggers, addresses, null, false);
     }
 
-    private static List<(ushort Address, byte Value)> SampleForSilence(List<(ushort Address, byte Value)> rest, int limit)
+    private static List<(uint Address, byte Value)> SampleForSilence(List<(uint Address, byte Value)> rest, int limit)
     {
         if (rest.Count <= limit)
             return rest;
@@ -323,9 +330,12 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
     {
         0xFF => 0,
         0xFE => 1,
-        0x80 => 2,
-        0x00 => 3,
-        _ => 4,
+        0xFD => 2, // Sega SMPS Z80 stop command (Sonic 2)
+        0xE4 => 3, // Sega SMPS 68k stop command (Sonic 1, Streets of Rage)
+        0xFA => 4, // Sega SMPS Z80 command
+        0x80 => 5,
+        0x00 => 6,
+        _ => 7,
     };
 
     // Silencing music also silences false channel-state triggers that only
@@ -333,7 +343,7 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
     // single-byte stop command the driver is alive if the silencing trigger
     // (or its next ring-buffer slot) keeps responding. Multi-byte RAM resets
     // keep the stricter total-response check.
-    private static bool DriverAlive(ushort? source, List<AddressReport> original, List<AddressReport> surviving)
+    private static bool DriverAlive(uint? source, List<AddressReport> original, List<AddressReport> surviving)
     {
         if (surviving.Count == 0)
             return false;
@@ -362,12 +372,15 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
 
     private List<Sound> Capture(ProbeContext ctx, List<AddressReport> triggers)
     {
-        // Values of a byte that start out exactly alike are one sound reached
-        // through an alias table (or the same garbage): capture one of them.
-        var groups = triggers.SelectMany(t => t.Responses.GroupBy(r => r.Signature)
-                .Select(g => (t.Address, Values: g.Select(r => r.Value).ToList())))
+        // Requests (on the same queue or twin queues like NewZealand Story's
+        // $008C/$008D) that start out identically are one sound: capture a
+        // single representative and record the rest as aliases.
+        var groups = triggers
+            .SelectMany(t => t.Responses.Select(r => (t.Address, r.Value, r.Signature)))
+            .GroupBy(x => x.Signature)
+            .Select(g => g.Select(x => (x.Address, x.Value)).ToList())
             .ToList();
-        var items = groups.Select(g => (JsonNode?)ProberOps.Request(g.Address, g.Values[0])).ToList();
+        var items = groups.Select(g => (JsonNode?)ProberOps.Request(g[0].Address, g[0].Value)).ToList();
         log($"capturing {items.Count} distinct requests of {triggers.Sum(t => t.Responses.Count)}");
         var fps = local.Machine.Chip.FramesPerSecond;
         var results = pool.Map("capture", ctx, items, (i, n) =>
@@ -386,7 +399,7 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
         {
             if (results[i] is not { } node || Wire.DecodeSound(node) is not { Kind: not "none", Writes.Count: > 0 } sound)
                 continue;
-            var aliases = groups[i].Values.Skip(1).Select(v => $"{groups[i].Address:X4}_{v:X2}");
+            var aliases = groups[i].Skip(1).Select(x => Sound.IdOf(x.Address, x.Value));
             if (byHash.TryGetValue(sound.Hash, out var original))
             {
                 original.Aliases.Add(sound.Id);
@@ -397,6 +410,141 @@ internal sealed class Discovery(Prober local, IWorkPool pool, DiscoverySettings 
             byHash[sound.Hash] = sound;
             sounds.Add(sound);
         }
+        MergeTwinEntries(sounds);
         return sounds;
+    }
+
+    // Collapses duplicate sounds produced by twin entry points to the same
+    // driver (e.g. Ufouria's $E8E5 vs $E8FA, where one prepends a silence-reset
+    // preamble on frame 0 while every frame from frame 1 onward is identical).
+    internal static void MergeTwinEntries(List<Sound> sounds)
+    {
+        var buckets = new Dictionary<ulong, List<(Sound Sound, int Start, List<(uint Address, byte Value)> First)>>();
+        var removed = new HashSet<Sound>();
+        foreach (var s in sounds)
+        {
+            if (TwinKey(s) is not var (tailHash, start, first))
+                continue;
+            if (!buckets.TryGetValue(tailHash, out var list))
+            {
+                buckets[tailHash] = new() { (s, start, first) };
+                continue;
+            }
+            var merged = false;
+            for (var i = 0; i < list.Count; i++)
+            {
+                var (other, otherStart, otherFirst) = list[i];
+                if (other.Address == s.Address || !SameTail(other, otherStart, s, start))
+                    continue;
+                if (IsMultisetSubset(otherFirst, first))
+                {
+                    other.Aliases.Add(s.Id);
+                    other.Aliases.AddRange(s.Aliases);
+                    removed.Add(s);
+                    merged = true;
+                    break;
+                }
+                if (IsMultisetSubset(first, otherFirst))
+                {
+                    s.Aliases.Add(other.Id);
+                    s.Aliases.AddRange(other.Aliases);
+                    removed.Add(other);
+                    list[i] = (s, start, first);
+                    merged = true;
+                    break;
+                }
+            }
+            if (!merged)
+                list.Add((s, start, first));
+        }
+        if (removed.Count > 0)
+            sounds.RemoveAll(removed.Contains);
+    }
+
+    private static (ulong TailHash, int Start, List<(uint Address, byte Value)> First)? TwinKey(Sound s)
+    {
+        var samples = s.Samples ?? new List<(int, uint, byte[])>();
+        var start = Sound.Start(s.Writes, samples);
+        var first = new List<(uint Address, byte Value)>();
+        var tailFrameCount = 0;
+        var lastTailFrame = -1;
+        var hash = 1469598103934665603UL;
+        foreach (var ch in s.Kind)
+            hash = (hash ^ ch) * 1099511628211UL;
+        hash = (hash ^ (ulong)(s.Frames - start)) * 1099511628211UL;
+        hash = (hash ^ (ulong)(s.LoopStart - start ?? -1)) * 1099511628211UL;
+        foreach (var (f, a, v) in s.Writes)
+        {
+            if (f < start) continue;
+            if (f == start)
+            {
+                first.Add((a, v));
+                continue;
+            }
+            if (f != lastTailFrame) { lastTailFrame = f; tailFrameCount++; }
+            hash = (hash ^ ((ulong)(f - start) << 32 | (ulong)a << 8 | v)) * 1099511628211UL;
+        }
+        if (tailFrameCount < 3)
+            return null;
+        foreach (var (f, a, data) in samples)
+        {
+            if (f < start) continue;
+            hash = (hash ^ ((ulong)(f - start) << 32 | (ulong)a << 8 | 0xC2)) * 1099511628211UL;
+            foreach (var b in data)
+                hash = (hash ^ b) * 1099511628211UL;
+        }
+        return (hash, start, first);
+    }
+
+    // Exact equality check for the tail hashed by TwinKey, eliminating any
+    // possibility of merging distinct sounds on a 64-bit hash collision.
+    private static bool SameTail(Sound a, int startA, Sound b, int startB)
+    {
+        if (a.Kind != b.Kind || a.Frames - startA != b.Frames - startB
+            || (a.LoopStart - startA) != (b.LoopStart - startB))
+            return false;
+        using var ea = a.Writes.Where(w => w.Frame > startA).GetEnumerator();
+        using var eb = b.Writes.Where(w => w.Frame > startB).GetEnumerator();
+        while (true)
+        {
+            var ha = ea.MoveNext();
+            var hb = eb.MoveNext();
+            if (ha != hb) return false;
+            if (!ha) break;
+            var wa = ea.Current;
+            var wb = eb.Current;
+            if (wa.Frame - startA != wb.Frame - startB || wa.Address != wb.Address || wa.Value != wb.Value)
+                return false;
+        }
+        using var sa = (a.Samples ?? Enumerable.Empty<(int Frame, uint Address, byte[] Data)>()).Where(x => x.Frame >= startA).GetEnumerator();
+        using var sb = (b.Samples ?? Enumerable.Empty<(int Frame, uint Address, byte[] Data)>()).Where(x => x.Frame >= startB).GetEnumerator();
+        while (true)
+        {
+            var ha = sa.MoveNext();
+            var hb = sb.MoveNext();
+            if (ha != hb) return false;
+            if (!ha) break;
+            var xa = sa.Current;
+            var xb = sb.Current;
+            if (xa.Frame - startA != xb.Frame - startB || xa.Address != xb.Address || !xa.Data.AsSpan().SequenceEqual(xb.Data))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool IsMultisetSubset(List<(uint Address, byte Value)> sub, List<(uint Address, byte Value)> super)
+    {
+        if (sub.Count > super.Count)
+            return false;
+        var counts = new Dictionary<(uint, byte), int>();
+        foreach (var w in super)
+            counts[w] = counts.GetValueOrDefault(w) + 1;
+        foreach (var w in sub)
+        {
+            if (!counts.TryGetValue(w, out var n) || n == 0)
+                return false;
+            counts[w] = n - 1;
+        }
+        return true;
     }
 }

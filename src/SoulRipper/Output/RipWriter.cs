@@ -14,14 +14,19 @@ internal static class RipWriter
 {
     private static readonly Dictionary<string, string> KindDirs = new() { ["music"] = "music", ["jingle"] = "jingles", ["sfx"] = "sfx" };
     private static readonly Dictionary<string, string> KindLabels = new() { ["music"] = "Music", ["jingle"] = "Jingle", ["sfx"] = "SFX" };
-    public static readonly Dictionary<string, string> SystemNames = new() { ["nes"] = "NES / Famicom", ["gb"] = "Game Boy" };
+    public static readonly Dictionary<string, string> SystemNames = new()
+    {
+        ["nes"] = "NES / Famicom",
+        ["gb"] = "Game Boy",
+        ["md"] = "Sega Mega Drive / Genesis",
+    };
 
     // `known` lists, per request byte, the values a community rip requests.
     public static List<RipEntry> Write(RipResult rip, string outDir, IReadOnlyDictionary<string, string> names, bool keepSuspect,
-        IReadOnlyDictionary<ushort, HashSet<byte>>? known = null, bool compress = true)
+        IReadOnlyDictionary<uint, HashSet<byte>>? known = null, bool compress = true)
     {
         var sounds = rip.Sounds.Where(s => KindDirs.ContainsKey(s.Kind)).ToList();
-        var suspects = Suspects.Find(sounds, known);
+        var suspects = Suspects.Find(sounds, known, names.Keys.ToHashSet());
         var entries = new List<RipEntry>();
         var counters = new Dictionary<string, int>();
 
@@ -43,11 +48,11 @@ internal static class RipWriter
             var file = $"{folder}/{SafeFileName($"{index:00} - {name}")}.{(compress ? "vgz" : "vgm")}";
             var gd3 = new Gd3(name, rip.Game, SystemNames[rip.System], rip.Author, rip.Date,
                 s.IsCall
-                    ? $"Ripped by SoulRipper: call 0x{s.Address:X4}(0x{s.Value:X2})"
-                    : $"Ripped by SoulRipper: request 0x{s.Address:X4} = 0x{s.Value:X2}");
+                    ? $"Ripped by SoulRipper: call 0x{Sound.FormatAddress(s.Address)}(0x{s.Value:X2})"
+                    : $"Ripped by SoulRipper: request 0x{Sound.FormatAddress(s.Address)} = 0x{s.Value:X2}");
             var path = Path.Combine(outDir, file);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var vgm = VgmWriter.Encode(rip.System, s.Init, s.Writes, s.Frames, s.LoopStart, gd3, samples: s.Samples, pal: rip.Pal);
+            var vgm = VgmWriter.Encode(rip.System, s.Init, s.Writes, s.Frames, s.LoopStart, gd3, samples: s.Samples, pal: rip.Pal, writeOffsets: s.WriteOffsets);
             using (var stream = File.Create(path))
             using (Stream output = compress ? new GZipStream(stream, CompressionLevel.SmallestSize) : stream)
                 output.Write(vgm);
@@ -78,7 +83,7 @@ internal static class RipWriter
             ["id"] = s.Id,
             ["name"] = e.Name,
             ["kind"] = s.Kind,
-            [s.IsCall ? "routine" : "queue"] = $"0x{s.Address:X4}",
+            [s.IsCall ? "routine" : "queue"] = $"0x{Sound.FormatAddress(s.Address)}",
             ["value"] = s.Value,
             ["seconds"] = e.Seconds,
             ["end"] = s.End,
@@ -101,7 +106,7 @@ internal static class RipWriter
             {
                 ["name"] = e.Name ?? e.Sound.Id,
                 ["id"] = e.Sound.Id,
-                [e.Sound.IsCall ? "routine" : "queue"] = $"0x{e.Sound.Address:X4}",
+                [e.Sound.IsCall ? "routine" : "queue"] = $"0x{Sound.FormatAddress(e.Sound.Address)}",
                 ["value"] = e.Sound.Value,
                 ["kind"] = e.Sound.Kind,
             }).ToArray());

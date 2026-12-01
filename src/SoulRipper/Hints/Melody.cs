@@ -1,3 +1,5 @@
+using SoulRipper.Machines;
+
 namespace SoulRipper.Hints;
 
 // The pitches each channel plays, in order, without timing or repeats. Two
@@ -7,8 +9,8 @@ namespace SoulRipper.Hints;
 // 0.15 against our Overworld capture on raw writes and 0.99 on pitches.
 internal sealed class Melody
 {
-    // Pitch registers: (channel, low byte?) for the NES APU and the Game Boy DMG.
-    private static readonly Dictionary<ushort, (int Channel, bool Low)> Pitch = new()
+    // Pitch registers: (channel, low byte?) for NES APU, Game Boy DMG and Mega Drive YM2612.
+    private static readonly Dictionary<uint, (int Channel, bool Low)> Pitch = new()
     {
         [0x4002] = (0, true), [0x4003] = (0, false),
         [0x4006] = (1, true), [0x4007] = (1, false),
@@ -18,6 +20,14 @@ internal sealed class Melody
         [0xFF18] = (1, true), [0xFF19] = (1, false),
         [0xFF1D] = (2, true), [0xFF1E] = (2, false),
         [0xFF22] = (3, true),
+        // YM2612 Port 0 channels 0..2: $A4..$A6 hold block+Fnum high, $A0..$A2 latch Fnum low.
+        [SoundChip.MegaDriveYmPort0 + 0xA0] = (0, true), [SoundChip.MegaDriveYmPort0 + 0xA4] = (0, false),
+        [SoundChip.MegaDriveYmPort0 + 0xA1] = (1, true), [SoundChip.MegaDriveYmPort0 + 0xA5] = (1, false),
+        [SoundChip.MegaDriveYmPort0 + 0xA2] = (2, true), [SoundChip.MegaDriveYmPort0 + 0xA6] = (2, false),
+        // YM2612 Port 1 channels 3..5.
+        [SoundChip.MegaDriveYmPort1 + 0xA0] = (3, true), [SoundChip.MegaDriveYmPort1 + 0xA4] = (3, false),
+        [SoundChip.MegaDriveYmPort1 + 0xA1] = (4, true), [SoundChip.MegaDriveYmPort1 + 0xA5] = (4, false),
+        [SoundChip.MegaDriveYmPort1 + 0xA2] = (5, true), [SoundChip.MegaDriveYmPort1 + 0xA6] = (5, false),
     };
 
     // Ratio between the NTSC (RP2A03) and PAL (RP2A07) NES CPU clocks; a PAL
@@ -33,19 +43,31 @@ internal sealed class Melody
 
     public int Count => channels.Sum(c => c.Count);
 
-    public static Melody Of(IEnumerable<(ushort Address, byte Value)> writes)
+    public static Melody Of(IEnumerable<(uint Address, byte Value)> writes)
     {
-        var channels = Enumerable.Range(0, 4).Select(_ => new List<int>()).ToArray();
-        var low = new int[4];
-        var high = new int[4];
+        var channels = Enumerable.Range(0, 6).Select(_ => new List<int>()).ToArray();
+        var low = new int[6];
+        var high = new int[6];
         foreach (var (address, value) in writes)
         {
             if (!Pitch.TryGetValue(address, out var p))
                 continue;
-            if (p.Low) low[p.Channel] = value;
-            else high[p.Channel] = value & 7;
+            var isYm = address >= SoundChip.MegaDriveBase;
+            if (p.Low)
+            {
+                low[p.Channel] = value;
+            }
+            else
+            {
+                high[p.Channel] = isYm ? value & 0x3F : value & 7;
+                // YM2612 hardware latches $A4-$A6 and only applies the new pitch
+                // when $A0-$A2 is written next; emitting on $A4 would add a
+                // transient mixed-octave phantom pitch.
+                if (isYm) continue;
+            }
             var notes = channels[p.Channel];
             var pitch = high[p.Channel] << 8 | low[p.Channel];
+            if (isYm && pitch == 0) continue;
             if (notes.Count < MaxNotes && (notes.Count == 0 || notes[^1] != pitch))
                 notes.Add(pitch);
         }
@@ -54,10 +76,10 @@ internal sealed class Melody
 
     // Same melodic contour quantized to semitones after scaling NES tone timers
     // by `timerScale`, so a PAL NES ROM matches an NTSC VGM pack (or vice versa)
-    // even though their raw timer values differ by ~7.65%. Game Boy registers
-    // ($FF10-$FF3F) are ignored here: GB has no PAL/NTSC clock split and uses
-    // an inverted (2048 - x) frequency formula.
-    public static Melody OfSemitones(IEnumerable<(ushort Address, byte Value)> writes, double timerScale = 1.0)
+    // even though their raw timer values differ by ~7.65%. Game Boy and Mega
+    // Drive registers are ignored here (GB has no PAL/NTSC clock split and MD
+    // FM uses block+F-number rather than an inverse timer).
+    public static Melody OfSemitones(IEnumerable<(uint Address, byte Value)> writes, double timerScale = 1.0)
     {
         var channels = Enumerable.Range(0, 4).Select(_ => new List<int>()).ToArray();
         var low = new int[4];
@@ -94,7 +116,8 @@ internal sealed class Melody
         if (total == 0)
             return 0;
         var matched = 0.0;
-        for (var c = 0; c < channels.Length; c++)
+        var len = Math.Min(channels.Length, other.channels.Length);
+        for (var c = 0; c < len; c++)
         {
             var (a, b) = (channels[c], other.channels[c]);
             if (a.Count > 0 && b.Count > 0)

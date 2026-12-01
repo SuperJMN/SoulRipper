@@ -1,15 +1,16 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
+using SoulRipper.Machines;
 
 namespace SoulRipper.Hints;
 
 // A track of a VGM pack: its GD3 title and the sound-chip writes it logs.
-internal sealed record VgmTrack(string Title, IReadOnlyList<(ushort Address, byte Value)> Writes);
+internal sealed record VgmTrack(string Title, IReadOnlyList<(uint Address, byte Value)> Writes);
 
-// Reads the NES APU (0xB4) and Game Boy DMG (0xB3) writes of a VGM or VGZ;
-// other chips' commands are skipped by length. Writes to a second chip of
-// the same kind (register bit 7) are left out.
+// Reads the NES APU (0xB4), Game Boy DMG (0xB3), Mega Drive YM2612 (0x52/0x53)
+// and SN76489 PSG (0x50) writes of a VGM or VGZ; other chips' commands are
+// skipped by length. Writes to a second chip of the same kind are left out.
 internal static class VgmFile
 {
     public static VgmTrack Read(byte[] data, string fallbackTitle)
@@ -29,7 +30,7 @@ internal static class VgmFile
         if (Int(0x08) >= 0x150 && Int(0x34) != 0)
             start = 0x34 + Int(0x34);
 
-        var writes = new List<(ushort, byte)>();
+        var writes = new List<(uint, byte)>();
         var i = start;
         while (i < data.Length)
         {
@@ -45,7 +46,19 @@ internal static class VgmFile
             {
                 var register = data[i + 1];
                 if ((register & 0x80) == 0)
-                    writes.Add(((ushort)((command == 0xB3 ? 0xFF10 : 0x4000) + register), data[i + 2]));
+                    writes.Add(((uint)((command == 0xB3 ? 0xFF10 : 0x4000) + register), data[i + 2]));
+            }
+            else if (command is 0x52 or 0x53 && i + 2 < data.Length)
+            {
+                var reg = data[i + 1];
+                var val = data[i + 2];
+                // Skip high-volume DAC sample stream ($2A) when extracting track melodies.
+                if (!(command == 0x52 && reg == 0x2A))
+                    writes.Add(((command == 0x52 ? SoundChip.MegaDriveYmPort0 : SoundChip.MegaDriveYmPort1) + reg, val));
+            }
+            else if (command == 0x50 && i + 1 < data.Length)
+            {
+                writes.Add((SoundChip.MegaDrivePsg, data[i + 1]));
             }
             i += Length(command);
         }

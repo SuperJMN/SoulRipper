@@ -17,7 +17,7 @@ public class SoundChipTests
     {
         var sample = SoundChip.Nes.SampleStart(0x4015, 0x1F, NesRegisters(0xAA, 0x38));
 
-        Assert.Equal(((ushort)0xEA80, 897), sample);
+        Assert.Equal(((uint)0xEA80, 897), sample);
     }
 
     [Fact]

@@ -5,7 +5,7 @@ public class SampleMemoryTests
     private static readonly byte[] Kick = { 0x55, 0xD5, 0xAA };
     private static readonly byte[] Snare = { 0x12, 0x34, 0x56 };
 
-    private static IEnumerable<string> Loads(int frames, int? loopStart, params (int, ushort, byte[])[] played) =>
+    private static IEnumerable<string> Loads(int frames, int? loopStart, params (int, uint, byte[])[] played) =>
         SampleMemory.Blocks(played, frames, loopStart)
             .Select(b => $"{b.Frame}:{b.Address:X4}:{Convert.ToHexString(b.Data)}");
 
@@ -57,7 +57,7 @@ public class SampleMemoryTests
     {
         var ranges = SampleMemory.Ranges(0xFFC0, 0x81);
 
-        Assert.Equal(new (ushort, int)[] { (0xFFC0, 0x40), (0x8000, 0x41) }, ranges);
+        Assert.Equal(new (uint, int)[] { (0xFFC0, 0x40), (0x8000, 0x41) }, ranges);
     }
 
     [Fact]
@@ -65,6 +65,6 @@ public class SampleMemoryTests
     {
         var ranges = SampleMemory.Ranges(0xE980, 257);
 
-        Assert.Equal(new (ushort, int)[] { (0xE980, 257) }, ranges);
+        Assert.Equal(new (uint, int)[] { (0xE980, 257) }, ranges);
     }
 }

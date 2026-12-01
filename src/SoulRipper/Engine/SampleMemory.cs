@@ -6,12 +6,12 @@ namespace SoulRipper;
 internal static class SampleMemory
 {
     // The memory a sample plays; past $FFFF the DMC wraps to $8000.
-    public static IEnumerable<(ushort Address, int Length)> Ranges(ushort start, int length)
+    public static IEnumerable<(uint Address, int Length)> Ranges(uint start, int length)
     {
-        var first = Math.Min(length, 0x10000 - start);
+        var first = Math.Min(length, (int)(0x10000 - start));
         yield return (start, first);
         if (first < length)
-            yield return (0x8000, length - first);
+            yield return (0x8000u, length - first);
     }
 
     // The blocks a VGM needs so that every sample start finds its bytes
@@ -19,10 +19,10 @@ internal static class SampleMemory
     // (games bank-switch samples into the same addresses). The loop loads its
     // samples from scratch, because on later passes the RAM holds whatever
     // the end of the loop left, not what was loaded before it.
-    public static List<(int Frame, ushort Address, byte[] Data)> Blocks(
-        IEnumerable<(int Frame, ushort Address, byte[] Data)> played, int frames, int? loopStart)
+    public static List<(int Frame, uint Address, byte[] Data)> Blocks(
+        IEnumerable<(int Frame, uint Address, byte[] Data)> played, int frames, int? loopStart)
     {
-        var blocks = new List<(int, ushort, byte[])>();
+        var blocks = new List<(int, uint, byte[])>();
         var ram = new short[0x10000];
         Array.Fill(ram, (short)-1);
         var looping = false;

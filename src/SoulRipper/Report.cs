@@ -86,5 +86,5 @@ internal static class Report
         w.WriteEndObject();
     }
 
-    private static string Hex(ushort value) => $"0x{value:X4}";
+    private static string Hex(uint value) => $"0x{Sound.FormatAddress(value)}";
 }

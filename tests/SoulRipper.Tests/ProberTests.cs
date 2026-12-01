@@ -17,7 +17,7 @@ public class ProberTests
     [Fact]
     public void Analyze_includes_ram_read_near_a_banked_drivers_caller()
     {
-        var machine = new FakeMachine { Stack = new[] { ((ushort)0xC12A, (ushort)0x8000) } };
+        var machine = new FakeMachine { Stack = new[] { ((uint)0xC12A, (uint)0x8000) } };
         machine.OnFrame = (m, _) =>
         {
             // Fixed-bank dispatcher reads queue byte, then banked driver writes APU.
@@ -29,9 +29,9 @@ public class ProberTests
 
         var analysis = prober.Analyze();
 
-        Assert.Contains((ushort)0x00C9, analysis.Candidates);
-        Assert.DoesNotContain((ushort)0x0050, analysis.Candidates);
-        Assert.Equal(new ushort[] { 0x823F }, analysis.ApuPcs);
+        Assert.Contains((uint)0x00C9, analysis.Candidates);
+        Assert.DoesNotContain((uint)0x0050, analysis.Candidates);
+        Assert.Equal(new uint[] { 0x823F }, analysis.ApuPcs);
     }
 
     [Fact]
@@ -40,7 +40,7 @@ public class ProberTests
         var machine = new FakeMachine
         {
             // Inner call inside the driver ($8200 -> $84C0), outer call from fixed bank ($C12A -> $8000).
-            Stack = new[] { ((ushort)0x8200, (ushort)0x84C0), ((ushort)0xC12A, (ushort)0x8000) },
+            Stack = new[] { ((uint)0x8200, (uint)0x84C0), ((uint)0xC12A, (uint)0x8000) },
         };
         machine.OnFrame = (m, _) =>
         {
@@ -53,7 +53,7 @@ public class ProberTests
         var analysis = prober.Analyze();
 
         // Driver-read RAM ($0370) is kept ahead of lower-addressed caller RAM ($00C9).
-        Assert.Equal(new ushort[] { 0x0370 }, analysis.Candidates);
+        Assert.Equal(new uint[] { 0x0370 }, analysis.Candidates);
     }
 
     [Fact]
@@ -81,9 +81,9 @@ public class ProberTests
             MaxFrames = 2,
         });
         var ctx = new ProbeContext(
-            new ushort[] { 0x823F }, 0x01F0, 0x01FF,
-            new ushort[] { 0x00C9, 0x00CA },
-            new (ushort, byte)[] { (0x00C9, 0x01), (0x00CA, 0x02) },
+            new uint[] { 0x823F }, 0x01F0, 0x01FF,
+            new uint[] { 0x00C9, 0x00CA },
+            new (uint, byte)[] { (0x00C9, 0x01), (0x00CA, 0x02) },
             new(), 0,
             new[] { new ConsumerRule(0x00C9, 0xC11B, 0x88) });
 
@@ -108,7 +108,7 @@ public class ProberTests
         };
         var prober = new Prober(machine, machine.SaveState(), new DiscoverySettings { ProbeFrames = 4 });
 
-        var report = prober.Sweep(new ushort[] { 0x037A })[0];
+        var report = prober.Sweep(new uint[] { 0x037A })[0];
 
         Assert.False(report.IsTrigger);
     }
@@ -121,16 +121,16 @@ public class ProberTests
         // (empty sentinel $88, read index $00C7) plus a channel-pitch byte $037B
         // that is overwritten with 0 while music plays.
         const byte Empty = 0x88;
-        var machine = new FakeMachine { Stack = new[] { ((ushort)0xC12A, (ushort)0x8000) } };
+        var machine = new FakeMachine { Stack = new[] { ((uint)0xC12A, (uint)0x8000) } };
         machine.Poke(0x00C7, 1);
-        for (ushort a = 0x00C8; a <= 0x00CF; a++) machine.Poke(a, Empty);
+        for (uint a = 0x00C8; a <= 0x00CF; a++) machine.Poke(a, Empty);
         machine.Poke(0x0300, 1); // active track: 1 = title music, 0 = silent, 2 = sfx
 
         machine.OnFrame = (m, f) =>
         {
             // Fixed-bank ring-buffer dispatcher at $C110-$C12A.
             var idx = m.BusRead(0x00C7, 0xC110);
-            var slot = (ushort)(0x00C8 + (idx & 7));
+            var slot = (uint)(0x00C8 + (idx & 7));
             var req = m.BusRead(slot, 0xC112);
             if (req != Empty)
             {
@@ -201,7 +201,7 @@ public class ProberTests
         // writes dozens of WRAM bytes and happens to touch a bank variable.
         var machine = new FakeMachine
         {
-            Routines = new ushort[] { 0xF859, 0xF826, 0xCBA2 },
+            Routines = new uint[] { 0xF859, 0xF826, 0xCBA2 },
         };
         machine.Poke(0x0600, 1); // title music playing initially
 
@@ -226,7 +226,7 @@ public class ProberTests
             {
                 // Touches bank variable $0048 plus >8 game-state bytes outside the driver.
                 m.BusWrite(0x0048, 0x1D, 0xCBA5);
-                for (ushort a = 0x0500; a < 0x0514; a++)
+                for (uint a = 0x0500; a < 0x0514; a++)
                     m.BusWrite(a, arg, 0xCBB6);
                 return true;
             }
@@ -285,7 +285,7 @@ public class ProberTests
         {
             if (addr != 0xC051) return false;
             var count = m.Peek(0x0066);
-            m.BusWrite((ushort)(0x0580 + count), arg, 0xC057);
+            m.BusWrite((uint)(0x0580 + count), arg, 0xC057);
             m.BusWrite(0x0066, (byte)(count + 1), 0xC05A);
             return true;
         };
@@ -294,7 +294,7 @@ public class ProberTests
             var count = m.BusRead(0x0066, 0xD0AD);
             if (count > 0)
             {
-                var req = m.BusRead((ushort)(0x057F + count), 0xD0B1);
+                var req = m.BusRead((uint)(0x057F + count), 0xD0B1);
                 m.BusWrite(0x0066, (byte)(count - 1), 0xD0BD);
                 m.BusWrite(0x4002, req, 0x84EA);
             }
@@ -303,10 +303,10 @@ public class ProberTests
         var settings = new DiscoverySettings { ProbeFrames = 4 };
         var prober = new Prober(machine, machine.SaveState(), settings);
         prober.Apply(new ProbeContext(
-            new ushort[] { 0x84EA }, 0x01F0, 0x01FF, Array.Empty<ushort>(), null, new(), 0,
-            CallMode: true, DriverReads: new ushort[] { 0x0066 }));
+            new uint[] { 0x84EA }, 0x01F0, 0x01FF, Array.Empty<uint>(), null, new(), 0,
+            CallMode: true, DriverReads: new uint[] { 0x0066 }));
 
-        var report = prober.Sweep(new ushort[] { 0xC051 })[0];
+        var report = prober.Sweep(new uint[] { 0xC051 })[0];
 
         Assert.True(report.IsTrigger);
         Assert.True(report.IsCall);
@@ -336,14 +336,14 @@ public class ProberTests
         var settings = new DiscoverySettings { ReferenceFrames = 10, MaxFrames = 30, QuietFrames = 4 };
         var prober = new Prober(machine, machine.SaveState(), settings);
         prober.Apply(new ProbeContext(
-            new ushort[] { 0x8028 }, 0x01F0, 0x01FF, Array.Empty<ushort>(), null, new(), 0,
+            new uint[] { 0x8028 }, 0x01F0, 0x01FF, Array.Empty<uint>(), null, new(), 0,
             CallMode: true));
 
         var sound = prober.Capture(0xF826, 0x07);
 
         Assert.True(sound.IsCall);
         Assert.Equal("sfx", sound.Kind);
-        Assert.Contains((0, (ushort)0x4003, (byte)0x07), sound.Writes);
+        Assert.Contains((0, (uint)0x4003, (byte)0x07), sound.Writes);
         Assert.Contains(sound.Samples!, s => s.Frame == 0 && s.Address == 0xC000 && s.Data[0] == 0xAA);
     }
 
@@ -369,10 +369,10 @@ public class ProberTests
 
         var prober = new Prober(machine, machine.SaveState(), new DiscoverySettings { ProbeFrames = 4 });
         prober.Apply(new ProbeContext(
-            new ushort[] { 0x8353 }, 0x01F0, 0x01FF, Array.Empty<ushort>(), null, new(), 0,
-            CallMode: true, DriverReads: new ushort[] { 0x00F1 }));
+            new uint[] { 0x8353 }, 0x01F0, 0x01FF, Array.Empty<uint>(), null, new(), 0,
+            CallMode: true, DriverReads: new uint[] { 0x00F1 }));
 
-        var report = prober.Sweep(new ushort[] { 0xC6ED })[0];
+        var report = prober.Sweep(new uint[] { 0xC6ED })[0];
 
         Assert.Empty(report.Responses);
         Assert.False(report.IsTrigger);
@@ -401,10 +401,10 @@ public class ProberTests
 
         var prober = new Prober(machine, machine.SaveState(), new DiscoverySettings { ProbeFrames = 4 });
         prober.Apply(new ProbeContext(
-            new ushort[] { 0x81D8 }, 0x01F0, 0x01FF, Array.Empty<ushort>(), null, new(), 0,
+            new uint[] { 0x81D8 }, 0x01F0, 0x01FF, Array.Empty<uint>(), null, new(), 0,
             CallMode: true, DriverBanks: new[] { new DriverBank(0x8105, 0x0000008Du) }));
 
-        var report = prober.Sweep(new ushort[] { 0xF859 })[0];
+        var report = prober.Sweep(new uint[] { 0xF859 })[0];
 
         Assert.True(report.IsTrigger);
         Assert.True(report.IsCall);
@@ -416,7 +416,7 @@ public class ProberTests
         // When RAM has unsilenced triggers and routines fail to silence (or
         // find nothing), Discovery falls back to RAM capture and keeps RAM's
         // Addresses and Rebased state.
-        var machine = new FakeMachine { Routines = new ushort[] { 0xE000 } };
+        var machine = new FakeMachine { Routines = new uint[] { 0xE000 } };
         machine.Poke(0x0600, 1); // active music, no stop command anywhere
         machine.OnCall = (_, _, _) => false;
         machine.OnFrame = (m, f) =>
@@ -482,7 +482,7 @@ public class ProberTests
         var prober = new Prober(machine, machine.SaveState(), new DiscoverySettings { AnalysisFrames = 4 });
         var analysis = prober.Analyze();
         prober.Apply(new ProbeContext(analysis.ApuPcs, analysis.MinSp, analysis.MaxSp,
-            Array.Empty<ushort>(), null, new(), 0, DriverBanks: analysis.DriverBanks));
+            Array.Empty<uint>(), null, new(), 0, DriverBanks: analysis.DriverBanks));
 
         var frozen = prober.GameOwnedRam();
 
@@ -497,7 +497,7 @@ public class ProberTests
         // alongside an unrelated game frame counter ($0061) written right next
         // to JSR $8009 (only 4 bytes away) and an NMI timer ($00ED). Only the
         // byte whose freezing alters per-frame driver entry cadence stays live.
-        var machine = new FakeMachine { Stack = new[] { ((ushort)0xEA9E, (ushort)0x8009) } };
+        var machine = new FakeMachine { Stack = new[] { ((uint)0xEA9E, (uint)0x8009) } };
         machine.OnFrame = (m, f) =>
         {
             m.BusWrite(0x00ED, (byte)f, 0xEA67);                          // NMI timer -> freeze
@@ -515,7 +515,7 @@ public class ProberTests
         var prober = new Prober(machine, machine.SaveState(), new DiscoverySettings { AnalysisFrames = 8 });
         var analysis = prober.Analyze();
         prober.Apply(new ProbeContext(analysis.ApuPcs, analysis.MinSp, analysis.MaxSp,
-            Array.Empty<ushort>(), null, new(), 0, DriverBanks: analysis.DriverBanks));
+            Array.Empty<uint>(), null, new(), 0, DriverBanks: analysis.DriverBanks));
 
         var frozen = prober.GameOwnedRam();
 
@@ -528,7 +528,7 @@ public class ProberTests
     public void GameOwnedRam_keeps_all_game_counters_frozen_when_driver_cadence_is_uniform_or_lagging()
     {
         // Uniform 1x/frame NTSC driver: adjacent game counter stays frozen.
-        var uniform = new FakeMachine { Stack = new[] { ((ushort)0xEA9E, (ushort)0x8009) } };
+        var uniform = new FakeMachine { Stack = new[] { ((uint)0xEA9E, (uint)0x8009) } };
         uniform.OnFrame = (m, f) =>
         {
             m.BusWrite(0x0061, (byte)f, 0xEA9A);
@@ -536,12 +536,12 @@ public class ProberTests
         };
         var p1 = new Prober(uniform, uniform.SaveState(), new DiscoverySettings { AnalysisFrames = 6 });
         var a1 = p1.Analyze();
-        p1.Apply(new ProbeContext(a1.ApuPcs, a1.MinSp, a1.MaxSp, Array.Empty<ushort>(), null, new(), 0, DriverBanks: a1.DriverBanks));
+        p1.Apply(new ProbeContext(a1.ApuPcs, a1.MinSp, a1.MaxSp, Array.Empty<uint>(), null, new(), 0, DriverBanks: a1.DriverBanks));
         Assert.True(p1.GameOwnedRam().ContainsKey(0x0061));
 
         // Lag frame triggered by game timer (min == 0, freezing prevents lag):
         // conservative guard keeps the timer frozen rather than unfreezing it.
-        var lagging = new FakeMachine { Stack = new[] { ((ushort)0xEA9E, (ushort)0x8009) } };
+        var lagging = new FakeMachine { Stack = new[] { ((uint)0xEA9E, (uint)0x8009) } };
         lagging.OnFrame = (m, _) =>
         {
             var t = (byte)(m.Peek(0x0050) + 1);
@@ -551,7 +551,7 @@ public class ProberTests
         };
         var p2 = new Prober(lagging, lagging.SaveState(), new DiscoverySettings { AnalysisFrames = 6 });
         var a2 = p2.Analyze();
-        p2.Apply(new ProbeContext(a2.ApuPcs, a2.MinSp, a2.MaxSp, Array.Empty<ushort>(), null, new(), 0, DriverBanks: a2.DriverBanks));
+        p2.Apply(new ProbeContext(a2.ApuPcs, a2.MinSp, a2.MaxSp, Array.Empty<uint>(), null, new(), 0, DriverBanks: a2.DriverBanks));
         Assert.True(p2.GameOwnedRam().ContainsKey(0x0050));
     }
 
@@ -562,7 +562,7 @@ public class ProberTests
         // false triggers produce >64 non-silencing distinct responses in RAM
         // while music plays, whereas routine $EA67 silences on $FF and plays
         // real music.
-        var machine = new FakeMachine { Routines = new ushort[] { 0xEA67 } };
+        var machine = new FakeMachine { Routines = new uint[] { 0xEA67 } };
         machine.Poke(0x0600, 1); // title music playing
 
         machine.OnCall = (m, addr, arg) =>
@@ -583,7 +583,7 @@ public class ProberTests
                 // distinct chip perturbations (120 total > 64 cap) and resets
                 // to 0, without ever silencing the active music.
                 byte mix = 0;
-                for (ushort a = 0x00EB; a <= 0x00EE; a++)
+                for (uint a = 0x00EB; a <= 0x00EE; a++)
                 {
                     var v = m.BusRead(a, 0x8189);
                     if (v is >= 1 and <= 30) mix ^= v;
@@ -628,7 +628,7 @@ public class ProberTests
         // Models Mr. Gimmick $0071: a RAM mode/pause flag silences on $FE and
         // replays non-looping jingle variants (0 looping music), hiding the
         // real sound routine $F2A3.
-        var machine = new FakeMachine { Routines = new ushort[] { 0xF2A3 } };
+        var machine = new FakeMachine { Routines = new uint[] { 0xF2A3 } };
         machine.Poke(0x0600, 1);    // active track (1..3)
         machine.Poke(0x0601, 0xFF); // looping music initially so base state is not silent
 
@@ -865,10 +865,147 @@ public class ProberTests
         Assert.Equal(period, sound.LoopFrames);
     }
 
+    [Fact]
+    public void Discovery_deduplicates_identical_sweep_signatures_across_twin_queues_before_capturing()
+    {
+        // Models twin SFX queues ($008C and $008D in NewZealand Story): both
+        // trigger identical SFX for values 1 and 2, so Capture must only run
+        // once per distinct sound instead of capturing both queues.
+        var machine = new FakeMachine();
+        machine.OnFrame = (m, _) =>
+        {
+            var r1 = m.BusRead(0x008C, 0x8200);
+            var r2 = m.BusRead(0x008D, 0x8204);
+            var req = r1 != 0 ? r1 : r2;
+            if (r1 != 0) m.BusWrite(0x008C, 0, 0x8208);
+            if (r2 != 0) m.BusWrite(0x008D, 0, 0x820C);
+            if (req is 1 or 2)
+            {
+                m.BusWrite(0x0300, req, 0x8210);
+                m.BusWrite(0x0301, 4, 0x8214);
+            }
+            var sfx = m.BusRead(0x0300, 0x8220);
+            var rem = m.BusRead(0x0301, 0x8224);
+            m.Audible = rem > 0;
+            if (rem > 0)
+            {
+                m.BusWrite(0x4002, (byte)(sfx * 16 + rem), 0x849E);
+                m.BusWrite(0x0301, (byte)(rem - 1), 0x8228);
+            }
+        };
+
+        var settings = new DiscoverySettings
+        {
+            AnalysisFrames = 6,
+            ProbeFrames = 4,
+            ReferenceFrames = 16,
+            MaxFrames = 40,
+            QuietFrames = 6,
+            MusicMinFrames = 20,
+        };
+        var prober = new Prober(machine, machine.SaveState(), settings);
+        using var spy = new SpyPool(new LocalPool(prober));
+        var discovery = new Discovery(prober, spy, settings, _ => { });
+
+        var sounds = discovery.Run(queues: new uint[] { 0x008C, 0x008D });
+
+        Assert.Equal(2, sounds.Count);
+        Assert.Equal(2, spy.CapturedAddresses.Count);
+        Assert.Contains("008D_01", sounds.Single(s => s.Id == "008C_01").Aliases);
+        Assert.Contains("008D_02", sounds.Single(s => s.Id == "008C_02").Aliases);
+    }
+
+    [Fact]
+    public void MergeTwinEntries_collapses_duplicate_entries_differing_only_by_frame0_reset_writes()
+    {
+        // Models Ufouria's $E8E5 vs $E8FA: identical from frame 1 onward, with
+        // $E8E5 prepending silence-reset writes on frame 0.
+        var body = new List<(int, uint, byte)>
+        {
+            (0, 0x4002, 0x50), (0, 0x4003, 0x08),
+            (1, 0x4002, 0x60), (2, 0x4002, 0x70), (3, 0x4002, 0x80), (4, 0x4002, 0x90),
+        };
+        var withReset = new List<(int, uint, byte)>
+        {
+            (0, 0x4000, 0x10), (0, 0x4004, 0x10), (0, 0x4015, 0x0F),
+        };
+        withReset.AddRange(body);
+
+        var e8e5 = Sounds.Of(0xE8E5, 0x01, "music", frames: 5, loopStart: 1, writes: withReset);
+        var e8fa = Sounds.Of(0xE8FA, 0x01, "music", frames: 5, loopStart: 1, writes: body);
+        var other = Sounds.Of(0xE8FA, 0x02, "music", frames: 5, loopStart: 1, writes: new()
+        {
+            (0, 0x4002, 0x50), (1, 0x4002, 0xAA), (2, 0x4002, 0xBB), (3, 0x4002, 0xCC), (4, 0x4002, 0xDD),
+        });
+
+        var list = new List<Sound> { e8e5, e8fa, other };
+        Discovery.MergeTwinEntries(list);
+
+        Assert.Equal(2, list.Count);
+        var kept = Assert.Single(list, s => s.Value == 0x01);
+        Assert.Equal("E8FA_01", kept.Id); // cleaner entry (without extra frame-0 resets) wins
+        Assert.Contains("E8E5_01", kept.Aliases);
+
+        // Must NOT merge sounds on the same queue or of different Kind.
+        var sameQueue = Sounds.Of(0xE8FA, 0x03, "music", frames: 5, loopStart: 1, writes: withReset);
+        var diffKind = Sounds.Of(0xE8E5, 0x04, "jingle", frames: 5, loopStart: 1, writes: withReset);
+        var guardedList = new List<Sound> { e8fa, sameQueue, diffKind };
+        Discovery.MergeTwinEntries(guardedList);
+        Assert.Equal(3, guardedList.Count);
+    }
+
+    [Fact]
+    public void Discovery_compares_unsilenced_routines_when_unsilenced_ram_finds_music_bleed_through()
+    {
+        // Models Terminator 2: RAM SFX queue $03C9 cannot silence title music
+        // and yields 2 looping bleed-through "musics", while unsilenced routine
+        // $C79D replaces the music with 3 real songs.
+        var machine = new FakeMachine { Routines = new uint[] { 0xC79D } };
+        machine.Poke(0x0600, 1); // title music playing, no stop value anywhere
+
+        machine.OnCall = (m, addr, arg) =>
+        {
+            if (addr != 0xC79D) return false;
+            if (arg is 1 or 2 or 3) m.BusWrite(0x0600, (byte)(arg + 1), 0x8006);
+            return true;
+        };
+        machine.OnFrame = (m, f) =>
+        {
+            var sfx = m.BusRead(0x03C9, 0x8200);
+            if (sfx != 0)
+            {
+                m.BusWrite(0x03C9, 0, 0x8204);
+                if (sfx is 1 or 2) m.BusWrite(0x0601, sfx, 0x8208); // sticks on, looping with title music
+            }
+            var song = m.BusRead(0x0600, 0x8210);
+            var bleed = m.BusRead(0x0601, 0x8214);
+            m.Audible = true;
+            m.BusWrite(0x4002, (byte)((f & 0x07) + song * 16 + bleed), 0x849E);
+            m.BusWrite(0x4006, (byte)((f & 0x03) + song * 8), 0x84BA);
+        };
+
+        var settings = new DiscoverySettings
+        {
+            AnalysisFrames = 6,
+            ProbeFrames = 4,
+            ReferenceFrames = 24,
+            MaxFrames = 50,
+            QuietFrames = 6,
+            MusicMinFrames = 20,
+        };
+        var prober = new Prober(machine, machine.SaveState(), settings);
+        using var pool = new LocalPool(prober);
+        var discovery = new Discovery(prober, pool, settings, _ => { });
+
+        var sounds = discovery.Run();
+
+        Assert.Equal(new[] { "C79D_01", "C79D_02", "C79D_03" }, sounds.Select(s => s.Id).Order().ToArray());
+    }
+
     private sealed class SpyPool(IWorkPool inner) : IWorkPool
     {
         public int RamSilentItems { get; private set; }
-        public List<ushort> CapturedAddresses { get; } = new();
+        public List<uint> CapturedAddresses { get; } = new();
 
         public List<System.Text.Json.Nodes.JsonNode?> Map(string op, ProbeContext ctx,
             IReadOnlyList<System.Text.Json.Nodes.JsonNode?> items, Action<int, System.Text.Json.Nodes.JsonNode?>? done = null)
@@ -876,7 +1013,7 @@ public class ProberTests
             if (op == "silent" && !ctx.CallMode)
                 RamSilentItems += items.Count;
             if (op == "capture")
-                CapturedAddresses.AddRange(items.Where(i => i is not null).Select(i => (ushort)i![0]!));
+                CapturedAddresses.AddRange(items.Where(i => i is not null).Select(i => (uint)(long)i![0]!));
             return inner.Map(op, ctx, items, done);
         }
 

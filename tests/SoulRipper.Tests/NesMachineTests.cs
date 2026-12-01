@@ -48,7 +48,7 @@ public class NesMachineTests
     public void CallStack_finds_an_active_jsr_return_address()
     {
         using var nes = new NesMachine(CallingDriverRom());
-        (ushort CallSite, ushort Target)[] observed = Array.Empty<(ushort, ushort)>();
+        (uint CallSite, uint Target)[] observed = Array.Empty<(uint, uint)>();
         nes.Write = (a, _, _) =>
         {
             if (a == 0x4001 && observed.Length == 0)
@@ -57,7 +57,7 @@ public class NesMachineTests
 
         nes.RunFrames(1);
 
-        Assert.Contains(((ushort)0xC002, (ushort)0xC010), observed);
+        Assert.Contains(((uint)0xC002, (uint)0xC010), observed);
     }
 
     [Fact]
@@ -68,7 +68,7 @@ public class NesMachineTests
         var before = AprNes.NesCore.DebugReadRegisters();
         var nmiBefore = nes.Peek(0x0051);
 
-        Assert.Contains((ushort)0xC020, nes.RoutineCandidates());
+        Assert.Contains((uint)0xC020, nes.RoutineCandidates());
         Assert.True(nes.Call(0xC020, 0x37));
         Assert.Equal((byte)0x37, nes.Peek(0x0050));
         // NMI must not interrupt the subroutine even though it ran >114 cycles past SL 240.
@@ -86,6 +86,28 @@ public class NesMachineTests
         // The deferred NMI still fires on the following frame.
         nes.RunFrames(1);
         Assert.True(nes.Peek(0x0051) > nmiBefore);
+    }
+
+    [Fact]
+    public void ScanRoutines_and_Call_support_x_y_registers_and_low_bank_targets_on_banked_roms()
+    {
+        using var nes = new NesMachine(MultiRegBankedRom());
+        nes.RunFrames(2);
+        var candidates = nes.RoutineCandidates();
+
+        // Low-bank MMC3-mode-1 target ($9000) and X/Y callers ($C020, $C028) are all found.
+        Assert.Contains((uint)0x9000, candidates);
+        Assert.Contains((uint)0xC020, candidates);
+        Assert.Contains((uint)0xC028, candidates);
+
+        // Call loads the scanned argument register (X for $C020, Y for $C028) and preserves the rest.
+        Assert.True(nes.Call(0xC020, 0x42));
+        Assert.Equal((byte)0x42, nes.Peek(0x0052));
+        Assert.Equal((byte)0x11, nes.Peek(0x0054)); // A kept its idle value $11
+
+        Assert.True(nes.Call(0xC028, 0x77));
+        Assert.Equal((byte)0x77, nes.Peek(0x0053));
+        Assert.Equal((byte)0x22, nes.Peek(0x0055)); // X kept its idle value $22
     }
 
     [Fact]
@@ -199,5 +221,35 @@ public class NesMachineTests
         new byte[] { 0xE6, 0x51, 0x40 }.CopyTo(prg, 0x50);
         new byte[] { 0x50, 0xC0, 0x00, 0xC0, 0x0D, 0xC0 }.CopyTo(prg, 0x3FFA);
         return header.Concat(prg).Concat(new byte[0x2000]).ToArray();
+    }
+
+    // 4-bank (64 KB, UNROM/mapper 2) ROM with a fixed-bank X-register routine
+    // at $C020, a Y-register routine at $C028, and a $9000 low-bank caller.
+    private static byte[] MultiRegBankedRom()
+    {
+        var header = new byte[] { 0x4E, 0x45, 0x53, 0x1A, 4, 0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+        var prg = new byte[4 * 0x4000];
+        var fixedBank = 3 * 0x4000;
+        // $C000: SEI; CLD; LDA #$11; LDX #$22; LDY #$33; loop: JMP loop ($C008)
+        new byte[] { 0x78, 0xD8, 0xA9, 0x11, 0xA2, 0x22, 0xA0, 0x33, 0x4C, 0x08, 0xC0 }.CopyTo(prg, fixedBank);
+        // $C020: STX $52; STA $54; RTS
+        new byte[] { 0x86, 0x52, 0x85, 0x54, 0x60 }.CopyTo(prg, fixedBank + 0x20);
+        // $C028: STY $53; STX $55; RTS
+        new byte[] { 0x84, 0x53, 0x86, 0x55, 0x60 }.CopyTo(prg, fixedBank + 0x28);
+        // Call sites: 3x LDX #imm; JSR $C020, 3x LDY #imm; JSR $C028, 3x LDA #imm; JSR $9000
+        new byte[]
+        {
+            0xA2, 0x01, 0x20, 0x20, 0xC0,
+            0xA2, 0x02, 0x20, 0x20, 0xC0,
+            0xA2, 0x03, 0x20, 0x20, 0xC0,
+            0xA0, 0x04, 0x20, 0x28, 0xC0,
+            0xA0, 0x05, 0x20, 0x28, 0xC0,
+            0xA0, 0x06, 0x20, 0x28, 0xC0,
+            0xA9, 0x07, 0x20, 0x00, 0x90,
+            0xA9, 0x08, 0x20, 0x00, 0x90,
+            0xA9, 0x09, 0x20, 0x00, 0x90,
+        }.CopyTo(prg, fixedBank + 0x40);
+        new byte[] { 0x08, 0xC0, 0x00, 0xC0, 0x08, 0xC0 }.CopyTo(prg, fixedBank + 0x3FFA);
+        return header.Concat(prg).ToArray();
     }
 }

@@ -8,9 +8,9 @@ namespace SoulRipper;
 // lists the CRC32s of its ROMs ("crc") ships inside the tool and is used for
 // them without --profile.
 internal sealed record Profile(string? Name, string Author, string Date, Reach? Reach,
-    IReadOnlyList<(ushort Queue, byte Value, string Name, bool IsRoutine)> Requests, IReadOnlyList<string> Crcs)
+    IReadOnlyList<(uint Queue, byte Value, string Name, bool IsRoutine)> Requests, IReadOnlyList<string> Crcs)
 {
-    public static readonly Profile Empty = new(null, "", "", null, Array.Empty<(ushort, byte, string, bool)>(), Array.Empty<string>());
+    public static readonly Profile Empty = new(null, "", "", null, Array.Empty<(uint, byte, string, bool)>(), Array.Empty<string>());
 
     public static Profile Load(string path) => Parse(File.ReadAllText(path));
 
@@ -39,7 +39,7 @@ internal sealed record Profile(string? Name, string Author, string Date, Reach? 
             : root.TryGetProperty("boot_frames", out var b) ? Reach.Default with { Boot = b.GetInt32() }
             : null;
 
-        var requests = new List<(ushort, byte, string, bool)>();
+        var requests = new List<(uint, byte, string, bool)>();
         foreach (var list in new[] { "music", "sfx" })
         {
             if (!root.TryGetProperty(list, out var entries)) continue;
@@ -49,7 +49,7 @@ internal sealed record Profile(string? Name, string Author, string Date, Reach? 
                 var isRoutine = !e.TryGetProperty("queue", out var q);
                 if (isRoutine && !e.TryGetProperty("routine", out q)) continue;
                 var name = e.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-                requests.Add(((ushort)Number(q), (byte)Number(v), name, isRoutine));
+                requests.Add(((uint)Number(q), (byte)Number(v), name, isRoutine));
             }
         }
         var crcs = root.TryGetProperty("crc", out var c) && c.ValueKind == JsonValueKind.Array
@@ -60,12 +60,12 @@ internal sealed record Profile(string? Name, string Author, string Date, Reach? 
 
     // Only RAM queues go to --queues / extra; routine entries are named without
     // poking ROM addresses.
-    public IEnumerable<ushort> Queues => Requests.Where(r => !r.IsRoutine).Select(r => r.Queue).Distinct();
+    public IEnumerable<uint> Queues => Requests.Where(r => !r.IsRoutine).Select(r => r.Queue).Distinct();
 
     // Sound id -> curated name.
     public Dictionary<string, string> Names() => Requests
         .Where(r => r.Name.Length > 0)
-        .GroupBy(r => $"{r.Queue:X4}_{r.Value:X2}")
+        .GroupBy(r => Sound.IdOf(r.Queue, r.Value))
         .Where(g => g.First().Name != g.Key)
         .ToDictionary(g => g.Key, g => g.First().Name);
 

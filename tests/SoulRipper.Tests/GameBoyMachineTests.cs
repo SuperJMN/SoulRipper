@@ -42,7 +42,7 @@ public sealed class GameBoyMachineTests : IDisposable
         try
         {
             using var gb = new GameBoyMachine(callRom);
-            (ushort CallSite, ushort Target)[] observed = Array.Empty<(ushort, ushort)>();
+            (uint CallSite, uint Target)[] observed = Array.Empty<(uint, uint)>();
             gb.Write = (a, _, _) =>
             {
                 if (a == 0xFF26 && observed.Length == 0)
@@ -51,7 +51,7 @@ public sealed class GameBoyMachineTests : IDisposable
 
             gb.RunFrames(1);
 
-            Assert.Contains(((ushort)0x0154, (ushort)0x0160), observed);
+            Assert.Contains(((uint)0x0154, (uint)0x0160), observed);
         }
         finally
         {
@@ -69,7 +69,7 @@ public sealed class GameBoyMachineTests : IDisposable
             using var gb = new GameBoyMachine(routineRom);
             gb.RunFrames(1); // CPU is now in HALT with DI and known registers
 
-            Assert.Contains((ushort)0x0170, gb.RoutineCandidates());
+            Assert.Contains((uint)0x0170, gb.RoutineCandidates());
             Assert.True(gb.Call(0x0170, 0x42));
             Assert.Equal((byte)0x42, gb.Peek(0xC050));
             // Calling a runaway routine returns false and still leaves HALT/registers intact.
@@ -90,6 +90,34 @@ public sealed class GameBoyMachineTests : IDisposable
         finally
         {
             File.Delete(routineRom);
+        }
+    }
+
+    [Fact]
+    public void ScanRoutines_and_Call_support_b_c_e_registers()
+    {
+        var romPath = Path.Combine(Path.GetTempPath(), $"soulripper-gb-regs-{Guid.NewGuid():N}.gb");
+        File.WriteAllBytes(romPath, MultiRegRom());
+        try
+        {
+            using var gb = new GameBoyMachine(romPath);
+            gb.RunFrames(1);
+            var candidates = gb.RoutineCandidates();
+
+            Assert.Contains((uint)0x0170, candidates); // LD B,imm; CALL
+            Assert.Contains((uint)0x0178, candidates); // LD C,imm; CALL
+            Assert.Contains((uint)0x0180, candidates); // LD E,imm; CALL
+
+            Assert.True(gb.Call(0x0170, 0x11));
+            Assert.Equal((byte)0x11, gb.Peek(0xC050));
+            Assert.True(gb.Call(0x0178, 0x22));
+            Assert.Equal((byte)0x22, gb.Peek(0xC051));
+            Assert.True(gb.Call(0x0180, 0x33));
+            Assert.Equal((byte)0x33, gb.Peek(0xC052));
+        }
+        finally
+        {
+            File.Delete(romPath);
         }
     }
 
@@ -170,6 +198,34 @@ public sealed class GameBoyMachineTests : IDisposable
             0x7D, 0xEA, 0x65, 0xC0, // LD A,L; LD ($C065),A
             0xC9,
         }.CopyTo(rom, 0x1A0);
+        return rom;
+    }
+
+    // 32 KB ROM-only cartridge with routines expecting args in B ($0170),
+    // C ($0178) and E ($0180).
+    private static byte[] MultiRegRom()
+    {
+        var rom = new byte[0x8000];
+        new byte[] { 0x00, 0xC3, 0x50, 0x01 }.CopyTo(rom, 0x100);
+        new byte[] { 0xF3, 0x31, 0xFE, 0xDF, 0x76, 0x18, 0xFE }.CopyTo(rom, 0x150);
+        // $0170: LD A,B; LD ($C050),A; RET
+        new byte[] { 0x78, 0xEA, 0x50, 0xC0, 0xC9 }.CopyTo(rom, 0x170);
+        // $0178: LD A,C; LD ($C051),A; RET
+        new byte[] { 0x79, 0xEA, 0x51, 0xC0, 0xC9 }.CopyTo(rom, 0x178);
+        // $0180: LD A,E; LD ($C052),A; RET
+        new byte[] { 0x7B, 0xEA, 0x52, 0xC0, 0xC9 }.CopyTo(rom, 0x180);
+        new byte[]
+        {
+            0x06, 0x01, 0xCD, 0x70, 0x01,
+            0x06, 0x02, 0xCD, 0x70, 0x01,
+            0x06, 0x03, 0xCD, 0x70, 0x01,
+            0x0E, 0x04, 0xCD, 0x78, 0x01,
+            0x0E, 0x05, 0xCD, 0x78, 0x01,
+            0x0E, 0x06, 0xCD, 0x78, 0x01,
+            0x1E, 0x07, 0xCD, 0x80, 0x01,
+            0x1E, 0x08, 0xCD, 0x80, 0x01,
+            0x1E, 0x09, 0xCD, 0x80, 0x01,
+        }.CopyTo(rom, 0x190);
         return rom;
     }
 }

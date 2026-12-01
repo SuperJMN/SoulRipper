@@ -21,6 +21,7 @@ internal static class VgmRips
     {
         ["nes"] = new[] { "nes-apu", "nes-apu-rp2a07", "nes-apu-n2a07" },
         ["gb"] = new[] { "game-boy-dmg", "game-boy-dmg-lr35092" },
+        ["md"] = new[] { "ym2612" },
     };
 
     internal sealed record Pack(string Title, string Download);

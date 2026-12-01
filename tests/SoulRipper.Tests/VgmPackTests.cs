@@ -7,18 +7,18 @@ namespace SoulRipper.Tests;
 public class VgmPackTests
 {
     // A pulse-1 tune: (frame, address, value), one note per frame.
-    private static List<(int, ushort, byte)> Tune(params int[] pitches) =>
-        pitches.SelectMany((p, f) => new (int, ushort, byte)[] { (f, 0x4002, (byte)p), (f, 0x4003, (byte)(p >> 8)) }).ToList();
+    private static List<(int, uint, byte)> Tune(params int[] pitches) =>
+        pitches.SelectMany((p, f) => new (int, uint, byte)[] { (f, 0x4002, (byte)p), (f, 0x4003, (byte)(p >> 8)) }).ToList();
 
-    private static VgmTrack Track(string title, List<(int, ushort, byte)> writes) =>
+    private static VgmTrack Track(string title, List<(int, uint, byte)> writes) =>
         new(title, writes.Select(w => (w.Item2, w.Item3)).ToList());
 
     [Fact]
     public void A_vgz_reads_back_its_title_and_writes()
     {
-        var writes = new List<(int, ushort, byte)> { (0, 0x4002, 0xFD), (1, 0x4015, 0x1F) };
+        var writes = new List<(int, uint, byte)> { (0, 0x4002, 0xFD), (1, 0x4015, 0x1F) };
         var vgm = VgmWriter.Encode("nes", [], writes, frames: 2, loopStart: null, new Gd3("Overworld BGM", "Zelda", "NES"),
-            samples: new List<(int, ushort, byte[])> { (1, 0xC000, new byte[] { 1, 2, 3 }) });
+            samples: new List<(int, uint, byte[])> { (1, 0xC000, new byte[] { 1, 2, 3 }) });
         using var vgz = new MemoryStream();
         using (var gzip = new GZipStream(vgz, CompressionLevel.Fastest, leaveOpen: true))
             gzip.Write(vgm);
@@ -26,14 +26,14 @@ public class VgmPackTests
         var track = VgmFile.Read(vgz.ToArray(), "file name");
 
         Assert.Equal("Overworld BGM", track.Title);
-        Assert.Equal(new (ushort, byte)[] { (0x4002, 0xFD), (0x4015, 0x1F), (0x4015, 0x00) }, track.Writes);
+        Assert.Equal(new (uint, byte)[] { (0x4002, 0xFD), (0x4015, 0x1F), (0x4015, 0x00) }, track.Writes);
     }
 
     [Fact]
     public void Redundant_writes_do_not_change_the_melody()
     {
-        var logged = Melody.Of(new (ushort, byte)[] { (0x4002, 0x10), (0x4002, 0x20), (0x4002, 0x30), (0x4002, 0x40) });
-        var everyFrame = Melody.Of(new (ushort, byte)[]
+        var logged = Melody.Of(new (uint, byte)[] { (0x4002, 0x10), (0x4002, 0x20), (0x4002, 0x30), (0x4002, 0x40) });
+        var everyFrame = Melody.Of(new (uint, byte)[]
         {
             (0x4000, 0xBF), (0x4002, 0x10), (0x4002, 0x10), (0x4000, 0xBF), (0x4002, 0x20), (0x4002, 0x20),
             (0x4002, 0x30), (0x4000, 0xBE), (0x4002, 0x40), (0x4003, 0x00),
@@ -82,8 +82,8 @@ public class VgmPackTests
     {
         // Game Boy uses an inverted frequency register formula and has no
         // PAL/NTSC clock split; OfSemitones must ignore Game Boy registers.
-        static List<(int, ushort, byte)> GbTune(params int[] raw) =>
-            raw.SelectMany((p, f) => new (int, ushort, byte)[] { (f, 0xFF13, (byte)p), (f, 0xFF14, (byte)(p >> 8)) }).ToList();
+        static List<(int, uint, byte)> GbTune(params int[] raw) =>
+            raw.SelectMany((p, f) => new (int, uint, byte)[] { (f, 0xFF13, (byte)p), (f, 0xFF14, (byte)(p >> 8)) }).ToList();
         int[] a = { 331, 279, 248, 220, 207, 220, 279, 269, 240, 213 };
         int[] b = a.Select(t => (int)Math.Round((t + 1) / Melody.NesPalToNtsc) - 1).ToArray();
         var sounds = new[] { Sounds.Of(0xDFE8, 0x01, "music", writes: GbTune(b)) };

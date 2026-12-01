@@ -51,8 +51,8 @@ internal sealed class Options
             ? int.Parse(text[2..], NumberStyles.HexNumber)
             : int.Parse(text, CultureInfo.InvariantCulture);
 
-    // "A460,0xA468" -> addresses (hex).
-    public static List<ushort>? Addresses(string? list) =>
+    // "A460,0xA468" or "FFF00A,A01FFF" -> addresses (hex).
+    public static List<uint>? Addresses(string? list) =>
         list?.Split(',', StringSplitOptions.RemoveEmptyEntries)
-            .Select(q => (ushort)ParseNumber("0x" + q.Replace("0x", "", StringComparison.OrdinalIgnoreCase))).ToList();
+            .Select(q => uint.Parse(q.Replace("0x", "", StringComparison.OrdinalIgnoreCase), NumberStyles.HexNumber)).ToList();
 }

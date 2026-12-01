@@ -20,31 +20,36 @@ internal sealed class GameBoyMachine : IMachine
         ["a"] = Button.A, ["b"] = Button.B, ["select"] = Button.Select, ["start"] = Button.Start,
     };
 
+    private enum ArgReg : byte { A, B, C, E }
+
     private readonly Gameboy gameboy;
-    private readonly ushort[] routineCandidates;
+    private readonly uint[] routineCandidates;
+    private readonly Dictionary<ushort, ArgReg> routineRegs;
     private readonly Controller controller = new();
     private readonly NullDisplay display = new();
     private readonly AudioMeter meter = new();
-    private Action<ushort, ushort>? read;
+    private Action<uint, uint>? read;
 
     public GameBoyMachine(string romPath)
     {
         var options = new GameboyOptions { Rom = romPath, DisableBatterySaves = true, Headless = true };
         var cartridge = new Cartridge(options);
         gameboy = new Gameboy(options, cartridge, display, controller, meter, new NullSerialEndpoint());
-        routineCandidates = ScanRoutines(File.ReadAllBytes(romPath));
+        var (cands, regs) = ScanRoutines(File.ReadAllBytes(romPath));
+        routineCandidates = cands.Select(c => (uint)c).ToArray();
+        routineRegs = regs;
         gameboy.Mmu.WriteObserver = OnWrite;
     }
 
     public SoundChip Chip => SoundChip.GameBoy;
-    public Action<ushort, byte, ushort>? Write { get; set; }
+    public Action<uint, byte, uint>? Write { get; set; }
     public byte[] ApuShadow { get; private set; } = new byte[SoundChip.GameBoy.Length];
 
-    public ushort StackPointer => (ushort)gameboy.Cpu.Registers.SP;
+    public uint StackPointer => (uint)gameboy.Cpu.Registers.SP;
     public bool Audible { get; private set; }
     public Action? FrameEnded { get; set; }
 
-    public Action<ushort, ushort>? Read
+    public Action<uint, uint>? Read
     {
         get => read;
         set
@@ -86,35 +91,35 @@ internal sealed class GameBoyMachine : IMachine
         meter.Reset();
     }
 
-    public byte Peek(ushort address)
+    public byte Peek(uint address)
     {
         var observer = gameboy.Mmu.ReadObserver;
         gameboy.Mmu.ReadObserver = null;
-        var value = (byte)gameboy.Mmu.GetByte(address);
+        var value = (byte)gameboy.Mmu.GetByte((int)address);
         gameboy.Mmu.ReadObserver = observer;
         return value;
     }
 
-    public void Poke(ushort address, byte value) => gameboy.Mmu.SetByte(address, value);
+    public void Poke(uint address, byte value) => gameboy.Mmu.SetByte((int)address, value);
 
     // Cartridge RAM, work RAM and HRAM (games keep sound queues in all three).
-    public bool IsWorkRam(ushort address) => address is >= 0xA000 and < 0xE000 or >= 0xFF80 and < 0xFFFF;
+    public bool IsWorkRam(uint address) => address is >= 0xA000 and < 0xE000 or >= 0xFF80 and < 0xFFFF;
 
     // SM83 CALL / CALL cc pushes (callSite + 3) in little-endian; only ROM and
     // RAM code ranges are peeked so hardware registers are never touched.
-    public IEnumerable<(ushort CallSite, ushort Target)> CallStack()
+    public IEnumerable<(uint CallSite, uint Target)> CallStack()
     {
-        var calls = new List<(ushort, ushort)>();
-        var sp = StackPointer;
+        var calls = new List<(uint, uint)>();
+        var sp = (int)StackPointer;
         var limit = Math.Min(0xFFFE, sp + 64);
         for (var s = sp; s < limit; s++)
         {
-            var ret = (ushort)(Peek((ushort)s) | (Peek((ushort)(s + 1)) << 8));
+            var ret = (ushort)(Peek((uint)s) | (Peek((uint)(s + 1)) << 8));
             if (ret < 3) continue;
             var site = (ushort)(ret - 3);
             if (!IsCodeAddress(site)) continue;
             if (Peek(site) is not (0xCD or 0xC4 or 0xCC or 0xD4 or 0xDC)) continue;
-            var target = (ushort)(Peek((ushort)(site + 1)) | (Peek((ushort)(site + 2)) << 8));
+            var target = (ushort)(Peek((uint)(site + 1)) | (Peek((uint)(site + 2)) << 8));
             calls.Add((site, target));
         }
         return calls;
@@ -122,25 +127,49 @@ internal sealed class GameBoyMachine : IMachine
 
     private static bool IsCodeAddress(ushort a) => a is < 0x7FFD or >= 0xC000 and < 0xDFFD;
 
-    public IReadOnlyList<ushort> RoutineCandidates() => routineCandidates;
+    public IReadOnlyList<uint> RoutineCandidates() => routineCandidates;
 
-    // Scans the ROM for `LD A, imm; CALL addr` (3E nn CD lo hi) targeting bank 0
+    // Scans the ROM for `LD A/B/C/E, imm; CALL addr` targeting bank 0
     // (or anywhere in 32 KB unbanked ROMs).
-    private static ushort[] ScanRoutines(byte[] rom)
+    private static (ushort[] Candidates, Dictionary<ushort, ArgReg> Regs) ScanRoutines(byte[] rom)
     {
         ushort maxTarget = rom.Length <= 0x8000 ? (ushort)0x8000 : (ushort)0x4000;
-        var values = new Dictionary<ushort, HashSet<byte>>();
+        var values = new Dictionary<(ushort Target, ArgReg Reg), HashSet<byte>>();
         for (var i = 0; i + 4 < rom.Length; i++)
         {
-            if (rom[i] != 0x3E || rom[i + 2] != 0xCD) continue;
+            if (rom[i + 2] != 0xCD) continue;
+            ArgReg reg;
+            switch (rom[i])
+            {
+                case 0x3E: reg = ArgReg.A; break;
+                case 0x06: reg = ArgReg.B; break;
+                case 0x0E: reg = ArgReg.C; break;
+                case 0x1E: reg = ArgReg.E; break;
+                default: continue;
+            }
             var target = (ushort)(rom[i + 3] | (rom[i + 4] << 8));
             if (target < 0x0100 || target >= maxTarget) continue;
-            if (!values.TryGetValue(target, out var set)) values[target] = set = new HashSet<byte>();
+            var key = (target, reg);
+            if (!values.TryGetValue(key, out var set)) values[key] = set = new HashSet<byte>();
             set.Add(rom[i + 1]);
         }
-        return values.Where(kv => kv.Value.Count >= 3)
-            .OrderByDescending(kv => kv.Value.Count).ThenBy(kv => kv.Key)
-            .Take(32).Select(kv => kv.Key).ToArray();
+        var best = values
+            .Where(kv => kv.Value.Count >= 3)
+            .GroupBy(kv => kv.Key.Target)
+            .Select(g => g.OrderByDescending(x => x.Value.Count).ThenBy(x => x.Key.Reg).First())
+            .Select(kv => (Target: kv.Key.Target, Reg: kv.Key.Reg, Count: kv.Value.Count))
+            .ToList();
+
+        IEnumerable<(ushort Target, ArgReg Reg, int Count)> Take(ArgReg reg, int limit) =>
+            best.Where(x => x.Reg == reg).OrderByDescending(x => x.Count).ThenBy(x => x.Target).Take(limit);
+
+        var picked = Take(ArgReg.A, 32)
+            .Concat(Take(ArgReg.B, 6))
+            .Concat(Take(ArgReg.C, 6))
+            .Concat(Take(ArgReg.E, 6))
+            .OrderByDescending(x => x.Count).ThenBy(x => x.Target)
+            .ToList();
+        return (picked.Select(x => x.Target).ToArray(), picked.ToDictionary(x => x.Target, x => x.Reg));
     }
 
     private static readonly PropertyInfo CpuStateProp =
@@ -161,8 +190,9 @@ internal sealed class GameBoyMachine : IMachine
     // on the sentinel return address ($FFFF) at the original SP. Games often
     // end a frame in HALT waiting for VBlank, so HALT is suspended for the call
     // and restored afterwards, along with IME and all registers.
-    public bool Call(ushort address, byte arg, int maxInstructions = 4000)
+    public bool Call(uint address, byte arg, int maxInstructions = 4000)
     {
+        var addr16 = (ushort)address;
         const int sentinel = 0xFFFF;
         // Finish the current instruction so CPU state is at an opcode or HALT boundary.
         for (var t = 0; t < 24 && gameboy.Cpu.State is not (CoreBoy.cpu.State.OPCODE or CoreBoy.cpu.State.HALTED); t++)
@@ -195,9 +225,14 @@ internal sealed class GameBoyMachine : IMachine
         Poke((ushort)newSp, sentinel & 0xFF);
         Poke((ushort)((newSp + 1) & 0xFFFF), (sentinel >> 8) & 0xFF);
         r.SP = newSp;
-        r.PC = address;
-        r.A = arg;
-        r.Flags.SetZ(arg == 0);
+        r.PC = addr16;
+        switch (routineRegs.GetValueOrDefault(addr16, ArgReg.A))
+        {
+            case ArgReg.A: r.A = arg; r.Flags.SetZ(arg == 0); break;
+            case ArgReg.B: r.B = arg; break;
+            case ArgReg.C: r.C = arg; break;
+            case ArgReg.E: r.E = arg; break;
+        }
 
         var returned = false;
         try

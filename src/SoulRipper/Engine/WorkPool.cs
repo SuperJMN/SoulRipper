@@ -14,8 +14,8 @@ internal static class ProberOps
 {
     public static JsonNode? Execute(Prober p, string op, JsonNode? item) => op switch
     {
-        "sweep" => Wire.Encode(p.Sweep(new[] { (ushort)(int)item! })[0]),
-        "silent" => p.IsSilentAfter(item is null ? null : ((ushort)(int)item[0]!, (byte)(int)item[1]!)),
+        "sweep" => Wire.Encode(p.Sweep(new[] { (uint)(long)item! })[0]),
+        "silent" => p.IsSilentAfter(item is null ? null : ((uint)(long)item[0]!, (byte)(int)item[1]!)),
         "capture" => Capture(p, item!),
         _ => throw new ArgumentException($"unknown op: {op}"),
     };
@@ -24,7 +24,7 @@ internal static class ProberOps
     {
         try
         {
-            return Wire.Encode(p.Capture((ushort)(int)item[0]!, (byte)(int)item[1]!));
+            return Wire.Encode(p.Capture((uint)(long)item[0]!, (byte)(int)item[1]!));
         }
         catch (Exception)
         {
@@ -32,7 +32,7 @@ internal static class ProberOps
         }
     }
 
-    public static JsonNode Request(ushort address, byte value) => new JsonArray(address, value);
+    public static JsonNode Request(uint address, byte value) => new JsonArray((long)address, value);
 }
 
 // Single-process pool on the orchestrator's own prober.
@@ -112,7 +112,7 @@ internal sealed class ProcessPool : IWorkPool
         "capture" => null,
         "silent" => false,
         "sweep" => JsonNode.Parse(Wire.Encode(new AddressReport(
-            (ushort)(int)JsonNode.Parse(item!.ToJsonString())!, 0, new())).ToJsonString()),
+            (uint)(long)JsonNode.Parse(item!.ToJsonString())!, 0, new())).ToJsonString()),
         _ => throw new InvalidOperationException($"worker died during {op}"),
     };
 

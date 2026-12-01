@@ -4,34 +4,34 @@ namespace SoulRipper.Tests;
 
 // A silent NES-like machine with plain RAM and optional scripted per-frame
 // behaviour, for testing the prober and discovery without an emulator.
-internal sealed class FakeMachine((ushort Address, byte Value)? crashAt = null) : IMachine
+internal sealed class FakeMachine((uint Address, byte Value)? crashAt = null) : IMachine
 {
     private readonly byte[] ram = new byte[0x10000];
     private int frame;
 
     public SoundChip Chip => SoundChip.Nes;
-    public Action<ushort, byte, ushort>? Write { get; set; }
-    public Action<ushort, ushort>? Read { get; set; }
-    public ushort StackPointer => 0x01FF;
+    public Action<uint, byte, uint>? Write { get; set; }
+    public Action<uint, uint>? Read { get; set; }
+    public uint StackPointer => 0x01FF;
     public Action? FrameEnded { get; set; }
     public byte[] ApuShadow { get; } = new byte[SoundChip.Nes.Length];
     public bool Audible { get; set; }
     public Action<FakeMachine, int>? OnFrame { get; set; }
-    public (ushort CallSite, ushort Target)[] Stack { get; set; } = Array.Empty<(ushort, ushort)>();
-    public ushort[] Routines { get; set; } = Array.Empty<ushort>();
-    public Func<FakeMachine, ushort, byte, bool>? OnCall { get; set; }
+    public (uint CallSite, uint Target)[] Stack { get; set; } = Array.Empty<(uint, uint)>();
+    public uint[] Routines { get; set; } = Array.Empty<uint>();
+    public Func<FakeMachine, uint, byte, bool>? OnCall { get; set; }
 
-    public IEnumerable<(ushort CallSite, ushort Target)> CallStack() => Stack;
-    public IReadOnlyList<ushort> RoutineCandidates() => Routines;
-    public bool Call(ushort address, byte arg, int maxInstructions = 4000) => OnCall?.Invoke(this, address, arg) ?? false;
+    public IEnumerable<(uint CallSite, uint Target)> CallStack() => Stack;
+    public IReadOnlyList<uint> RoutineCandidates() => Routines;
+    public bool Call(uint address, byte arg, int maxInstructions = 4000) => OnCall?.Invoke(this, address, arg) ?? false;
 
-    public byte BusRead(ushort address, ushort pc)
+    public byte BusRead(uint address, uint pc)
     {
         Read?.Invoke(address, pc);
         return ram[address];
     }
 
-    public void BusWrite(ushort address, byte value, ushort pc)
+    public void BusWrite(uint address, byte value, uint pc)
     {
         if (Chip.Owns(address)) ApuShadow[address - Chip.BaseAddress] = value;
         else ram[address] = value;
@@ -58,9 +58,9 @@ internal sealed class FakeMachine((ushort Address, byte Value)? crashAt = null) 
         frame = savedFrame;
         Audible = audible;
     }
-    public byte Peek(ushort address) => ram[address];
-    public void Poke(ushort address, byte value) => ram[address] = value;
-    public bool IsWorkRam(ushort address) => address < 0x0800;
+    public byte Peek(uint address) => ram[address];
+    public void Poke(uint address, byte value) => ram[address] = value;
+    public bool IsWorkRam(uint address) => address < 0x0800;
 
     public void Dispose()
     {

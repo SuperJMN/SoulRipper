@@ -22,7 +22,7 @@ public sealed class ProfileTests : IDisposable
         var profile = Profile.Load(path);
 
         Assert.Equal(new Dictionary<string, string> { ["DFE8_07"] = "Overworld", ["04F1_01"] = "Jump" }, profile.Names());
-        Assert.Equal(new ushort[] { 0xDFE8, 0x04F1 }, profile.Queues);
+        Assert.Equal(new uint[] { 0xDFE8, 0x04F1 }, profile.Queues);
         Assert.Equal(240, profile.Reach!.Boot);
     }
 
@@ -61,7 +61,7 @@ public sealed class ProfileTests : IDisposable
             }
             """);
 
-        Assert.Equal(new ushort[] { 0x04F1 }, profile.Queues.ToArray());
+        Assert.Equal(new uint[] { 0x04F1 }, profile.Queues.ToArray());
         Assert.Equal("Green Greens", profile.Names()["F859_04"]);
         Assert.Equal("Jump", profile.Names()["04F1_01"]);
     }

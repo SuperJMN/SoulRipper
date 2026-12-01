@@ -1,13 +1,15 @@
 # SoulRipper
 
-Rips the **music, jingles and sound effects** of **NES** and **Game Boy** ROMs
-into one **VGM** file each, with loop points for music. No per-game setup: it
-finds how the game asks its sound driver for sounds by itself, and names the
-tracks from community rips when it can find them online.
+Rips the **music, jingles and sound effects** of **NES**, **Game Boy** and
+**Sega Mega Drive / Genesis** ROMs into one **VGM** file each, with loop points
+for music. No per-game setup: it finds how the game asks its sound driver for
+sounds by itself, and names the tracks from community rips when it can find them
+online.
 
-The VGMs store the raw sound-chip register writes, so playback is
-**cycle-exact** on any compatible player (foobar2000/Winamp + vgmstream,
-Benben, NSFPlay/SameBoy cores, etc.).
+The VGMs store the raw sound-chip register writes (including sub-frame YM2612
+DAC timing on Mega Drive), so playback is **cycle-exact** on any compatible
+player (foobar2000/Winamp + vgmstream, Benben, NSFPlay/SameBoy/Nuked OPN2
+cores, etc.).
 
 ## Install
 
@@ -27,7 +29,8 @@ dnx SoulRipper.Tool game.gb
 soulripper "Super Mario Land (World).gb"
 ```
 
-The ROM can be a `.nes`, `.gb` or `.gbc` file, or a zip/7z holding one.
+The ROM can be a `.nes`, `.gb`, `.gbc`, `.md`, `.bin`, `.gen` or `.smd` file,
+or a zip/7z holding one.
 Output goes to a folder named after the game:
 
 - `music/`, `jingles/`, `sfx/`: `NN - Name.vgz` (gzipped VGM; `--vgm` writes
@@ -45,6 +48,7 @@ Output goes to a folder named after the game:
 | `--boot N` | frames to boot before probing (default 600) |
 | `--max-seconds S` | longest capture per sound (default 240) |
 | `--keep-suspect` | also write doubtful sounds |
+| `--region R` | force `ntsc` or `pal` timing on NES / Mega Drive (auto-detected by default) |
 | `--offline` | do not look the game up online |
 | `--jobs N` | worker processes (default: cores - 1) |
 
@@ -75,7 +79,9 @@ the driver polls. SoulRipper finds those bytes without knowing the game:
 
 The work runs in parallel on a pool of worker processes, each with its own
 emulator: [Zafiro.GameBoy.Debug](https://github.com/SuperJMN/Zafiro.GameBoy.Debug)
-(CoreBoy) and [Zafiro.Nes.Debug](https://github.com/SuperJMN/Zafiro.Nes.Debug) (AprNes).
+(CoreBoy), [Zafiro.Nes.Debug](https://github.com/SuperJMN/Zafiro.Nes.Debug)
+(AprNes) and [Zafiro.MegaDrive.Debug](https://github.com/SuperJMN/Zafiro.MegaDrive.Debug)
+(mdSharp).
 
 ### Online hints
 

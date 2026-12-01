@@ -60,9 +60,13 @@ internal sealed class NesMachine : IMachine
         return arrays.Select(x => (CoreField(x.Name), x.Bytes)).ToArray();
     }
 
-    private readonly ushort[] routineCandidates;
+    private enum ArgReg : byte { A, X, Y }
+
+    private readonly uint[] routineCandidates;
+    private readonly Dictionary<ushort, ArgReg> routineRegs;
     private readonly bool pal;
-    private Action<ushort, ushort>? read;
+    private Action<uint, uint>? read;
+    private Action<ushort, ushort>? coreRead;
     private int min = int.MaxValue, max = int.MinValue;
 
     public NesMachine(string romPath, bool pal = false) : this(File.ReadAllBytes(romPath), romPath, pal)
@@ -74,7 +78,9 @@ internal sealed class NesMachine : IMachine
         this.pal = pal;
         if (!NesCore.DebugLoad(rom, pal ? NesCore.RegionType.PAL : NesCore.RegionType.NTSC))
             throw new InvalidOperationException($"AprNes rejected the ROM: {name}");
-        routineCandidates = ScanRoutines(rom);
+        var (cands, regs) = ScanRoutines(rom);
+        routineCandidates = cands.Select(c => (uint)c).ToArray();
+        routineRegs = regs;
         NesCore.DebugSetMemoryObservers(OnWrite, null);
         NesCore.AudioSampleReady = (sample, _) =>
         {
@@ -115,8 +121,8 @@ internal sealed class NesMachine : IMachine
             @"\b(Europe|PAL|Germany|France|Spain|Italy|Sweden|Netherlands|UK|Australia|Scandinavia|E|EU)\b",
             RegexOptions.IgnoreCase));
     }
-    public Action<ushort, byte, ushort>? Write { get; set; }
-    public ushort StackPointer => (ushort)(0x0100 | NesCore.DebugReadRegisters().Sp);
+    public Action<uint, byte, uint>? Write { get; set; }
+    public uint StackPointer => (uint)(0x0100 | NesCore.DebugReadRegisters().Sp);
 
     // The output's DC filter drifts by a few units while silent; the quietest
     // pulse note swings by hundreds.
@@ -124,13 +130,14 @@ internal sealed class NesMachine : IMachine
     public Action? FrameEnded { get; set; }
     public byte[] ApuShadow { get; private set; } = new byte[SoundChip.Nes.Length];
 
-    public Action<ushort, ushort>? Read
+    public Action<uint, uint>? Read
     {
         get => read;
         set
         {
             read = value;
-            NesCore.DebugSetMemoryObservers(OnWrite, value);
+            coreRead = value == null ? null : (a, pc) => value(a, pc);
+            NesCore.DebugSetMemoryObservers(OnWrite, coreRead);
         }
     }
 
@@ -185,33 +192,33 @@ internal sealed class NesMachine : IMachine
     private static unsafe Span<byte> Unmanaged(FieldInfo field, int bytes) =>
         new(Pointer.Unbox(field.GetValue(null)!), bytes);
 
-    public byte Peek(ushort address)
+    public byte Peek(uint address)
     {
         var observer = read;
         Read = null;
-        var value = NesCore.DebugReadCpu(address);
+        var value = NesCore.DebugReadCpu((ushort)address);
         if (observer != null) Read = observer;
         return value;
     }
 
-    public void Poke(ushort address, byte value) => NesCore.DebugWriteCpu(address, value);
+    public void Poke(uint address, byte value) => NesCore.DebugWriteCpu((ushort)address, value);
 
     // Internal RAM (minus the stack page) and cartridge work RAM.
-    public bool IsWorkRam(ushort address) => address is < 0x0100 or >= 0x0200 and < 0x0800 or >= 0x6000 and < 0x8000;
+    public bool IsWorkRam(uint address) => address is < 0x0100 or >= 0x0200 and < 0x0800 or >= 0x6000 and < 0x8000;
 
     // 6502 JSR pushes (callSite + 2) leaving it little-endian on the stack;
     // only code ranges are peeked so PPU/APU registers ($2000-$5FFF) are never
     // side-effected.
-    public IEnumerable<(ushort CallSite, ushort Target)> CallStack()
+    public IEnumerable<(uint CallSite, uint Target)> CallStack()
     {
-        var calls = new List<(ushort, ushort)>();
-        for (var s = StackPointer + 1; s < 0x01FF; s++)
+        var calls = new List<(uint, uint)>();
+        for (var s = (int)StackPointer + 1; s < 0x01FF; s++)
         {
-            var ret = (ushort)(Peek((ushort)s) | (Peek((ushort)(s + 1)) << 8));
+            var ret = (ushort)(Peek((uint)s) | (Peek((uint)(s + 1)) << 8));
             if (ret < 2) continue;
             var site = (ushort)(ret - 2);
             if (!IsCodeAddress(site) || Peek(site) != 0x20) continue;
-            var target = (ushort)(Peek((ushort)(site + 1)) | (Peek((ushort)(site + 2)) << 8));
+            var target = (ushort)(Peek((uint)(site + 1)) | (Peek((uint)(site + 2)) << 8));
             calls.Add((site, target));
         }
         return calls;
@@ -219,44 +226,77 @@ internal sealed class NesMachine : IMachine
 
     private static bool IsCodeAddress(ushort a) => a is >= 0x8000 and <= 0xFFFD or < 0x07FE or >= 0x6000 and < 0x7FFE;
 
-    public IReadOnlyList<ushort> RoutineCandidates() => routineCandidates;
+    public IReadOnlyList<uint> RoutineCandidates() => routineCandidates;
 
-    // Scans PRG ROM for `LDA #imm; JSR addr` (A9 nn 20 lo hi) targeting the
-    // fixed bank (or anywhere in PRG on unbanked NROM). Games whose sound API
-    // is a direct subroutine call (Kirby's Adventure $F826/$F859, Mega Man 2
-    // $C051) show up near the top of the handful of matches.
-    private static ushort[] ScanRoutines(byte[] rom)
+    // Scans PRG ROM for `LDA/LDX/LDY #imm; JSR addr` across $8000-$FFFF.
+    // Covering $8000-$BFFF catches MMC3 PRG mode 1 fixed-bank dispatchers
+    // (Konami TMNT III $919E), while LDX/LDY covers engines that pass song IDs
+    // in X or Y (Terminator 2 $C79D). Bucketing keeps $8000-$BFFF and A-reg
+    // callers from crowding out $C000-$FFFF or X/Y callers.
+    private static (ushort[] Candidates, Dictionary<ushort, ArgReg> Regs) ScanRoutines(byte[] rom)
     {
         if (rom.Length < 16 || rom[0] != 'N' || rom[1] != 'E' || rom[2] != 'S' || rom[3] != 0x1A)
-            return Array.Empty<ushort>();
+            return (Array.Empty<ushort>(), new());
         var prgBanks = (int)rom[4];
         if ((rom[7] & 0x0C) == 0x08 && (rom[9] & 0x0F) != 0x0F)
             prgBanks |= (rom[9] & 0x0F) << 8;
         var prgOffset = 16 + ((rom[6] & 0x04) != 0 ? 512 : 0);
         var prgEnd = prgBanks > 0 ? Math.Min(rom.Length, prgOffset + prgBanks * 0x4000) : rom.Length;
-        ushort minTarget = prgBanks is > 0 and <= 2 ? (ushort)0x8000 : (ushort)0xC000;
-        var values = new Dictionary<ushort, HashSet<byte>>();
+        var values = new Dictionary<(ushort Target, ArgReg Reg), HashSet<byte>>();
         for (var i = prgOffset; i + 4 < prgEnd; i++)
         {
-            if (rom[i] != 0xA9 || rom[i + 2] != 0x20) continue;
+            if (rom[i + 2] != 0x20) continue;
+            ArgReg reg;
+            switch (rom[i])
+            {
+                case 0xA9: reg = ArgReg.A; break;
+                case 0xA2: reg = ArgReg.X; break;
+                case 0xA0: reg = ArgReg.Y; break;
+                default: continue;
+            }
             var target = (ushort)(rom[i + 3] | (rom[i + 4] << 8));
-            if (target < minTarget) continue;
-            if (!values.TryGetValue(target, out var set)) values[target] = set = new HashSet<byte>();
+            if (target < 0x8000) continue;
+            var key = (target, reg);
+            if (!values.TryGetValue(key, out var set)) values[key] = set = new HashSet<byte>();
             set.Add(rom[i + 1]);
         }
-        return values.Where(kv => kv.Value.Count >= 3)
-            .OrderByDescending(kv => kv.Value.Count).ThenBy(kv => kv.Key)
-            .Take(32).Select(kv => kv.Key).ToArray();
+
+        // For each target, pick the register passed the most distinct immediates
+        // (ties prefer A, then X, then Y).
+        var best = values
+            .Where(kv => kv.Value.Count >= 3)
+            .GroupBy(kv => kv.Key.Target)
+            .Select(g => g.OrderByDescending(x => x.Value.Count).ThenBy(x => x.Key.Reg).First())
+            .Select(kv => (Target: kv.Key.Target, Reg: kv.Key.Reg, Count: kv.Value.Count))
+            .ToList();
+
+        IEnumerable<(ushort Target, ArgReg Reg, int Count)> Take(ArgReg reg, bool high, int limit) =>
+            best.Where(x => x.Reg == reg && (x.Target >= 0xC000) == high)
+                .OrderByDescending(x => x.Count).ThenBy(x => x.Target)
+                .Take(limit);
+
+        var picked = Take(ArgReg.A, true, 32)
+            .Concat(Take(ArgReg.A, false, 12))
+            .Concat(Take(ArgReg.X, true, 6))
+            .Concat(Take(ArgReg.X, false, 2))
+            .Concat(Take(ArgReg.Y, true, 6))
+            .Concat(Take(ArgReg.Y, false, 2))
+            .OrderByDescending(x => x.Count).ThenBy(x => x.Target)
+            .ToList();
+
+        return (picked.Select(x => x.Target).ToArray(), picked.ToDictionary(x => x.Target, x => x.Reg));
     }
 
-    // Invokes a 6502 subroutine at `address` with `arg` in A (and matching Z/N
-    // flags) by pushing a sentinel return address ($FFFE -> RTS lands at $FFFF)
-    // and stepping until RTS returns to the original SP. Any NMI triggered
-    // during the call (AprNes finishes frames at scanline 240, ~114 cycles
-    // before scanline 241's NMI) is deferred until after Call returns so the
-    // game's NMI handler never interrupts the subroutine or pollutes probing.
-    public bool Call(ushort address, byte arg, int maxInstructions = 4000)
+    // Invokes a 6502 subroutine at `address` with `arg` in its detected
+    // argument register (A by default, or X/Y when scanned from LDX/LDY #imm;
+    // JSR) and matching Z/N flags, by pushing a sentinel return address
+    // ($FFFE -> RTS lands at $FFFF) and stepping until RTS returns to the
+    // original SP. Any NMI triggered during the call (AprNes finishes frames at
+    // scanline 240, ~114 cycles before scanline 241's NMI) is deferred until
+    // after Call returns so the game's NMI handler never interrupts probing.
+    public bool Call(uint address, byte arg, int maxInstructions = 4000)
     {
+        var addr16 = (ushort)address;
         const ushort sentinel = 0xFFFF;
         var savedA = (byte)RegA.GetValue(null)!;
         var savedX = (byte)RegX.GetValue(null)!;
@@ -278,8 +318,13 @@ internal sealed class NesMachine : IMachine
         Poke((ushort)(0x0100 | savedSp), (byte)((sentinel - 1) >> 8));
         Poke((ushort)(0x0100 | (byte)(savedSp - 1)), (byte)((sentinel - 1) & 0xFF));
         RegSp.SetValue(null, (byte)(savedSp - 2));
-        RegA.SetValue(null, arg);
-        RegPc.SetValue(null, address);
+        switch (routineRegs.GetValueOrDefault(addr16, ArgReg.A))
+        {
+            case ArgReg.A: RegA.SetValue(null, arg); break;
+            case ArgReg.X: RegX.SetValue(null, arg); break;
+            case ArgReg.Y: RegY.SetValue(null, arg); break;
+        }
+        RegPc.SetValue(null, addr16);
         FlagI.SetValue(null, (byte)1);
         FlagD.SetValue(null, (byte)0);
         FlagZ.SetValue(null, (byte)(arg == 0 ? 1 : 0));

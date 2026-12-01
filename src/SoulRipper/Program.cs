@@ -40,10 +40,10 @@ internal static class Program
     {
         Console.Error.WriteLine(
             """
-            SoulRipper: rips the music, jingles and sound effects of a NES or Game Boy ROM to VGM.
+            SoulRipper: rips the music, jingles and sound effects of a NES, Game Boy or Mega Drive ROM to VGM.
 
             usage:
-              soulripper <rom> [options]          rom: .nes, .gb, .gbc, or a zip/7z holding one
+              soulripper <rom> [options]          rom: .nes, .gb, .gbc, .md, .bin, .gen, .smd, or a zip/7z holding one
 
             options:
               --out DIR          output folder (default: the game's name)
@@ -52,7 +52,7 @@ internal static class Program
               --max-seconds S    longest capture per sound (default 240)
               --keep-suspect     also write sounds past the game's valid IDs
               --vgm              write uncompressed .vgm instead of .vgz
-              --region R         NES TV timing: ntsc or pal (default: auto-detect)
+              --region R         TV timing (NES/MD): ntsc or pal (default: auto-detect)
               --offline          do not look the game up online
               --jobs N           worker processes (default: cores - 1)
 
@@ -103,7 +103,7 @@ internal static class Program
             names[id] = name;
 
         var rip = new RipResult(game, rom.SystemId, fps, reach, sounds, profile.Author, profile.Date, pal);
-        var entries = RipWriter.Write(rip, outDir, names, opt.Flag("keep-suspect"), hints.KnownRequests, compress: !opt.Flag("vgm"));
+        var entries = RipWriter.Write(rip, outDir, names, opt.Flag("keep-suspect"), hints.KnownRequestsFor(sounds), compress: !opt.Flag("vgm"));
         PrintSummary(entries, outDir, sw.Elapsed);
         return 0;
     }
@@ -127,7 +127,7 @@ internal static class Program
         var pal = ResolvePal(rom.Path, rom.SystemId, opt, rom.Name);
         var reach = opt.Get("profile") is { } path ? Profile.Load(path).Reach : null;
         var (sounds, usedReach, _, discovery) = RunDiscovery(rom.Path, opt, reach,
-            Options.Addresses(opt.Get("queues")), Options.Addresses(opt.Get("extra")) ?? new List<ushort>(), pal);
+            Options.Addresses(opt.Get("queues")), Options.Addresses(opt.Get("extra")) ?? new List<uint>(), pal);
         using (var m = OpenMachine(rom.Path, pal))
             Report.Write(opt.Req("out"), rom.Name, m, usedReach, discovery, sounds);
         Log($"{sounds.Count} sounds ({string.Join(", ", sounds.GroupBy(x => x.Kind).Select(g => $"{g.Count()} {g.Key}"))}) " +
@@ -136,7 +136,7 @@ internal static class Program
     }
 
     private static (List<Sound> Sounds, Reach Reach, double Fps, Discovery Discovery) RunDiscovery(
-        string rom, Options opt, Reach? reach, IReadOnlyList<ushort>? queues, IReadOnlyList<ushort> extra, bool pal)
+        string rom, Options opt, Reach? reach, IReadOnlyList<uint>? queues, IReadOnlyList<uint> extra, bool pal)
     {
         using var m = OpenMachine(rom, pal);
         var (active, idle) = ReachFor(m, reach, opt.Int("boot", Reach.Default.Boot));
@@ -247,8 +247,8 @@ internal static class Program
         using var m = OpenMachine(rom.Path, pal);
         _ = ReachFor(m, opt.Get("profile") is { } path ? Profile.Load(path).Reach : null, opt.Int("boot", Reach.Default.Boot));
         var targets = Options.Addresses(opt.Req("addr"))!.ToHashSet();
-        var hits = new SortedDictionary<(ushort Address, string Kind, ushort Pc), int>();
-        void Hit(ushort a, string kind, ushort pc) =>
+        var hits = new SortedDictionary<(uint Address, string Kind, uint Pc), int>();
+        void Hit(uint a, string kind, uint pc) =>
             hits[(a, kind, pc)] = hits.GetValueOrDefault((a, kind, pc)) + 1;
         m.Read = (a, pc) => { if (targets.Contains(a)) Hit(a, "R", pc); };
         m.Write = (a, _, pc) =>
@@ -258,7 +258,7 @@ internal static class Program
         };
         m.RunFrames(opt.Int("frames", 60));
         foreach (var ((a, kind, pc), n) in hits)
-            Console.WriteLine($"{(kind == "APU" ? "chip" : a.ToString("X4"))} {kind,-3} pc={pc:X4} x{n}");
+            Console.WriteLine($"{(kind == "APU" ? "chip" : Sound.FormatAddress(a))} {kind,-3} pc={Sound.FormatAddress(pc)} x{n}");
         return 0;
     }
 
@@ -301,9 +301,9 @@ internal static class Program
 
     private static void Log(string message) => Console.Error.WriteLine($"  {message}");
 
-    private static List<(int, ushort, byte)> Record(IMachine m, int frames)
+    private static List<(int, uint, byte)> Record(IMachine m, int frames)
     {
-        var writes = new List<(int, ushort, byte)>();
+        var writes = new List<(int, uint, byte)>();
         var frame = 0;
         m.Write = (a, v, _) => { if (m.Chip.Owns(a)) writes.Add((frame, a, v)); };
         for (frame = 0; frame < frames; frame++)
@@ -316,11 +316,16 @@ internal static class Program
     {
         if (opt.Get("region") is { } region)
         {
-            if (region.Equals("pal", StringComparison.OrdinalIgnoreCase)) return systemId == "nes";
+            if (region.Equals("pal", StringComparison.OrdinalIgnoreCase)) return systemId is "nes" or "md";
             if (region.Equals("ntsc", StringComparison.OrdinalIgnoreCase)) return false;
             throw new ArgumentException($"unknown --region '{region}' (expected ntsc or pal)");
         }
-        return systemId == "nes" && NesMachine.DetectPal(File.ReadAllBytes(romPath), titleOrName);
+        return systemId switch
+        {
+            "nes" => NesMachine.DetectPal(File.ReadAllBytes(romPath), titleOrName),
+            "md" => MegaDriveMachine.DetectPal(File.ReadAllBytes(romPath), titleOrName),
+            _ => false,
+        };
     }
 
     internal static IMachine OpenMachine(string rom, bool pal = false) =>
@@ -328,6 +333,7 @@ internal static class Program
         {
             ".nes" => new NesMachine(rom, pal),
             ".gb" or ".gbc" => new GameBoyMachine(rom),
+            ".md" or ".bin" or ".gen" or ".smd" => new MegaDriveMachine(rom, pal),
             var ext => throw new ArgumentException($"unsupported ROM type: {ext}"),
         };
 }

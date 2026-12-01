@@ -22,6 +22,7 @@ internal sealed class GameHints
     {
         ["nes"] = new[] { "Nintendo - Nintendo Entertainment System.dat" },
         ["gb"] = new[] { "Nintendo - Game Boy.dat", "Nintendo - Game Boy Color.dat" },
+        ["md"] = new[] { "Sega - Mega Drive - Genesis.dat" },
     };
     private static readonly Dictionary<string, string> RipSites = new()
     {
@@ -49,11 +50,36 @@ internal sealed class GameHints
     public PlayedRip? Played { get; }
     public IReadOnlyList<VgmTrack> Pack { get; }
 
-    public IReadOnlyList<ushort> Queues => Played is null ? Array.Empty<ushort>() : TrackPairing.RequestBytes(Played);
+    public IReadOnlyList<uint> Queues => Played is null ? Array.Empty<uint>() : TrackPairing.RequestBytes(Played);
 
     // Request values the rip makes on each of its request bytes.
-    public IReadOnlyDictionary<ushort, HashSet<byte>> KnownRequests =>
-        Played is null ? new Dictionary<ushort, HashSet<byte>>() : TrackPairing.KnownRequests(Played);
+    public IReadOnlyDictionary<uint, HashSet<byte>> KnownRequests =>
+        Played is null ? new Dictionary<uint, HashSet<byte>>() : TrackPairing.KnownRequests(Played);
+
+    // Like KnownRequests, plus when an NSF/GBS INIT invokes the driver directly
+    // instead of writing a RAM queue (e.g. Kiwi Kraze `TAX; JMP $8000`) and at
+    // least 80% of its tracks pair by write signature onto one music queue
+    // while SFX live on another queue, treat those paired values as that
+    // queue's known requests so out-of-range garbage IDs are flagged.
+    public IReadOnlyDictionary<uint, HashSet<byte>> KnownRequestsFor(IReadOnlyList<Sound> sounds)
+    {
+        var known = KnownRequests.ToDictionary(kv => kv.Key, kv => new HashSet<byte>(kv.Value));
+        if (Played is null || Playlist.Count < 4 || Played.Tracks.Count < 4)
+            return known;
+        var queues = sounds.Select(s => s.Address).Distinct().ToList();
+        if (queues.Count < 2 || queues.Any(known.ContainsKey))
+            return known;
+        var pairedIds = TrackPairing.Pair(sounds, Played, Playlist).Keys.ToHashSet();
+        var pairedSounds = sounds.Where(s => s.Aliases.Prepend(s.Id).Any(pairedIds.Contains)).ToList();
+        var dominant = pairedSounds.GroupBy(s => s.Address).OrderByDescending(g => g.Count()).FirstOrDefault();
+        if (dominant is not null
+            && dominant.Count() >= 4
+            && dominant.Count() * 5 >= Played.Tracks.Count * 4
+            && dominant.Any(s => s.Kind is "music" or "jingle")
+            && sounds.Count(s => s.Address != dominant.Key && s.Kind == "sfx") >= 3)
+            known[dominant.Key] = dominant.Select(s => s.Value).ToHashSet();
+        return known;
+    }
 
     // The set's playlist names first (its tracks are paired by the request
     // they store); the VGM pack names what it left unnamed.
@@ -90,6 +116,8 @@ internal sealed class GameHints
             log($"hints: identified as {game}");
 
             var pack = PackOf(http, game, system, log);
+            if (!RipSites.ContainsKey(system))
+                return new GameHints(game, Array.Empty<PlaylistTrack>(), null, pack);
             var url = FindRip(http, game, system);
             if (url is null)
             {
@@ -131,13 +159,35 @@ internal sealed class GameHints
         }
     }
 
-    // CRC32s the DATs may list: whole file and, for NES, without the header.
+    // CRC32s the DATs may list: whole file, without iNES header, and for
+    // Super Magic Drive (.smd) dumps, the deinterleaved ROM image.
     public static HashSet<string> RomCrcs(byte[] data)
     {
         static string Crc(ReadOnlySpan<byte> bytes) => Crc32.HashToUInt32(bytes).ToString("X8");
         var crcs = new HashSet<string> { Crc(data) };
         if (data.Length > 16 && data.AsSpan(0, 4).SequenceEqual("NES\u001a"u8))
             crcs.Add(Crc(data.AsSpan(16)));
+        if (data.Length >= 0x4200 && (data.Length - 0x200) % 0x4000 == 0)
+        {
+            if (data[8] == 0xAA && data[9] == 0xBB
+                || data[0x2280] == (byte)'S' && data[0x0280] == (byte)'E' && data[0x2281] == (byte)'G' && data[0x0281] == (byte)'A')
+            {
+                var plain = new byte[data.Length - 0x200];
+                for (int block = 0x200, dst = 0; block < data.Length; block += 0x4000, dst += 0x4000)
+                {
+                    for (var i = 0; i < 0x2000; i++)
+                    {
+                        plain[dst + i * 2] = data[block + 0x2000 + i];
+                        plain[dst + i * 2 + 1] = data[block + i];
+                    }
+                }
+                crcs.Add(Crc(plain));
+            }
+            else if (data.AsSpan(0x300, 4).SequenceEqual("SEGA"u8))
+            {
+                crcs.Add(Crc(data.AsSpan(0x200)));
+            }
+        }
         return crcs;
     }
 

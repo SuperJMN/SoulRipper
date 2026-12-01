@@ -23,6 +23,12 @@ https://github.com/SuperJMN/Zafiro.Nes.Debug (MIT)
   behavior in the AprNes tree. GPL-3.0-or-later.
 - **emu2413** (https://github.com/digital-sound-antiques/emu2413). MIT License.
 
+## Zafiro.MegaDrive.Debug.Emulator
+
+https://github.com/SuperJMN/Zafiro.MegaDrive.Debug (MIT)
+
+- **mdSharp** by Paul Demers (https://github.com/PaulMDemers/mdSharp). MIT License.
+
 ## Online data
 
 At run time, SoulRipper downloads (and caches) data it does not bundle: the

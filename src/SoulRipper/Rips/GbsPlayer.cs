@@ -44,14 +44,14 @@ internal static class GbsPlayer
         m.Write = (a, v, _) =>
         {
             if (a == 0x6000) initDone = true;
-            else if (!initDone && m.IsWorkRam(a)) ram.Add((a, v));
+            else if (!initDone && m.IsWorkRam(a)) ram.Add(((ushort)a, v));
         };
         var t = Recorder.Record(m, frames);
 
         var writes = new List<(int, ushort, byte)>();
         for (var f = 0; f < t.Count; f++)
             foreach (var (a, v) in t.Frames[f])
-                writes.Add((f, a, v));
+                writes.Add((f, (ushort)a, v));
         return new PlayedTrack(track, ram, writes);
     }
 

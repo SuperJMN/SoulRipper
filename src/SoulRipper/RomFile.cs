@@ -8,7 +8,7 @@ namespace SoulRipper;
 // archive (zip, 7z...) extracted to a temporary file.
 internal sealed class RomFile : IDisposable
 {
-    public static readonly string[] Extensions = { ".nes", ".gb", ".gbc" };
+    public static readonly string[] Extensions = { ".nes", ".gb", ".gbc", ".md", ".bin", ".gen", ".smd" };
 
     private readonly bool temporary;
 
@@ -24,7 +24,13 @@ internal sealed class RomFile : IDisposable
     // File name of the ROM itself (inside the archive, if any).
     public string Name { get; }
 
-    public string SystemId => Name.EndsWith(".nes", StringComparison.OrdinalIgnoreCase) ? "nes" : "gb";
+    public string SystemId => IOPath.GetExtension(Name).ToLowerInvariant() switch
+    {
+        ".nes" => "nes",
+        ".gb" or ".gbc" => "gb",
+        ".md" or ".bin" or ".gen" or ".smd" => "md",
+        _ => "gb",
+    };
 
     public static RomFile Open(string path)
     {

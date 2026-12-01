@@ -11,7 +11,7 @@ internal static class TrackPairing
     public static Dictionary<string, string> Pair(IReadOnlyList<Sound> sounds, PlayedRip played, IReadOnlyList<PlaylistTrack> playlist)
     {
         var titles = playlist.ToDictionary(t => t.Track, t => t.Title);
-        var byRequest = new Dictionary<(ushort, byte), string>();
+        var byRequest = new Dictionary<(uint, byte), string>();
         foreach (var s in sounds)
             foreach (var id in s.Aliases.Prepend(s.Id))
                 byRequest[ParseId(id)] = s.Id;
@@ -31,7 +31,7 @@ internal static class TrackPairing
                 names.TryAdd(stored[^1], title);
                 continue;
             }
-            var signature = Signature(t.Writes);
+            var signature = Signature(t.Writes.Select(w => (w.Frame, (uint)w.Address, w.Value)));
             foreach (var (id, other) in signatures)
                 scored.Add((Similarity(signature, other), id, title));
         }
@@ -64,8 +64,8 @@ internal static class TrackPairing
         var names = new Dictionary<string, string>();
         var used = new HashSet<string>();
 
-        void MatchPass(Func<IEnumerable<(ushort Address, byte Value)>, Melody> captureMelody,
-            Func<IEnumerable<(ushort Address, byte Value)>, Melody> trackMelody)
+        void MatchPass(Func<IEnumerable<(uint Address, byte Value)>, Melody> captureMelody,
+            Func<IEnumerable<(uint Address, byte Value)>, Melody> trackMelody)
         {
             var captured = sounds.Where(s => !names.ContainsKey(s.Id))
                 .Select(s => (s.Id, Melody: captureMelody(s.Writes.Select(w => (w.Address, w.Value)))))
@@ -100,13 +100,13 @@ internal static class TrackPairing
     // RAM bytes the rip's INIT leaves with many different values across
     // tracks: the game's request bytes (a rip often spreads music and effects
     // over several), to probe even if analysis did not spot them.
-    public static List<ushort> RequestBytes(PlayedRip played, int limit = 24)
+    public static List<uint> RequestBytes(PlayedRip played, int limit = 24)
     {
-        bool IsStack(ushort a) => played.System == "nes" && a is >= 0x100 and < 0x200;
-        var values = new Dictionary<ushort, HashSet<byte>>();
+        bool IsStack(uint a) => played.System == "nes" && a is >= 0x100 and < 0x200;
+        var values = new Dictionary<uint, HashSet<byte>>();
         foreach (var t in played.Tracks)
         {
-            var last = new Dictionary<ushort, byte>();
+            var last = new Dictionary<uint, byte>();
             foreach (var (a, v) in t.Ram)
                 if (!IsStack(a)) last[a] = v;
             foreach (var (a, v) in last)
@@ -122,10 +122,10 @@ internal static class TrackPairing
 
     // Values the rip's INIT leaves in each of its request bytes: the requests
     // the game really makes there.
-    public static Dictionary<ushort, HashSet<byte>> KnownRequests(PlayedRip played)
+    public static Dictionary<uint, HashSet<byte>> KnownRequests(PlayedRip played)
     {
         var queues = RequestBytes(played).ToHashSet();
-        var known = new Dictionary<ushort, HashSet<byte>>();
+        var known = new Dictionary<uint, HashSet<byte>>();
         foreach (var t in played.Tracks)
             foreach (var (a, v) in t.Ram.Where(w => queues.Contains(w.Address)).GroupBy(w => w.Address).Select(g => g.Last()))
             {
@@ -135,16 +135,16 @@ internal static class TrackPairing
         return known;
     }
 
-    private static (ushort, byte) ParseId(string id)
+    private static (uint, byte) ParseId(string id)
     {
         var parts = id.Split('_');
-        return (Convert.ToUInt16(parts[0], 16), Convert.ToByte(parts[1], 16));
+        return (Convert.ToUInt32(parts[0], 16), Convert.ToByte(parts[1], 16));
     }
 
     // Register writes in order, without timing: what the driver played.
-    private static List<(ushort, byte)> Signature(IEnumerable<(int Frame, ushort Address, byte Value)> writes) =>
+    private static List<(uint, byte)> Signature(IEnumerable<(int Frame, uint Address, byte Value)> writes) =>
         writes.Take(400).Select(w => (w.Address, w.Value)).ToList();
 
-    private static double Similarity(List<(ushort, byte)> a, List<(ushort, byte)> b) =>
+    private static double Similarity(List<(uint, byte)> a, List<(uint, byte)> b) =>
         a.Count == 0 || b.Count == 0 ? 0 : SequenceMatcher.Ratio(a, b);
 }

@@ -21,20 +21,22 @@ internal sealed class DiscoverySettings
 // A 4-byte code fingerprint captured at an APU-writing PC while the sound
 // driver's bank is mapped, so bank-switched game code sharing the same CPU
 // window ($8000-$BFFF NES, $4000-$7FFF GB) is not mistaken for the driver.
-internal sealed record DriverBank(ushort Address, uint Bytes);
+internal sealed record DriverBank(uint Address, uint Bytes);
 
 // Where the sound driver is: the code that writes the sound chip, the stack
-// range, and the RAM the driver reads (candidate request bytes).
-internal sealed record Analysis(ushort[] ApuPcs, int MinSp, int MaxSp, List<ushort> Candidates, DriverBank[]? DriverBanks = null);
+// range, the RAM the driver reads (candidate request bytes), and every RAM
+// byte the driver touches while active (so GameOwnedRam never freezes it).
+internal sealed record Analysis(uint[] ApuPcs, long MinSp, long MaxSp, List<uint> Candidates,
+    DriverBank[]? DriverBanks = null, uint[]? DriverTouched = null);
 
 internal sealed record Response(byte Value, ulong Signature, bool Consumed, bool Restored);
 
-internal sealed record AddressReport(ushort Address, byte BaseValue, List<Response> Responses, ushort[]? ConsumerPcs = null, bool IsCall = false)
+internal sealed record AddressReport(uint Address, byte BaseValue, List<Response> Responses, uint[]? ConsumerPcs = null, bool IsCall = false)
 {
     public int Consumed => Responses.Count(r => r.Consumed);
     public int Restored => Responses.Count(r => r.Restored);
     public int Distinct => Responses.Select(r => r.Signature).Distinct().Count();
-    public ushort[] Consumers => ConsumerPcs ?? Array.Empty<ushort>();
+    public uint[] Consumers => ConsumerPcs ?? Array.Empty<uint>();
 
     // A sound request byte is read by the driver and then cleared or rewritten
     // by it, unlike channel state, which responds to pokes but keeps them.
@@ -49,11 +51,14 @@ internal sealed record AddressReport(ushort Address, byte BaseValue, List<Respon
 }
 
 internal sealed record Sound(
-    ushort Address, byte Value, string Kind, string End, int Frames, int? LoopStart, int? LoopFrames,
-    int[] Channels, ulong Hash, List<(ushort Address, byte Value)> Init, List<(int Frame, ushort Address, byte Value)> Writes,
-    List<(int Frame, ushort Address, byte[] Data)>? Samples = null, bool IsCall = false)
+    uint Address, byte Value, string Kind, string End, int Frames, int? LoopStart, int? LoopFrames,
+    int[] Channels, ulong Hash, List<(uint Address, byte Value)> Init, List<(int Frame, uint Address, byte Value)> Writes,
+    List<(int Frame, uint Address, byte[] Data)>? Samples = null, bool IsCall = false, List<int>? WriteOffsets = null)
 {
-    public string Id => $"{Address:X4}_{Value:X2}";
+    public static string FormatAddress(uint address) => address <= 0xFFFF ? $"{address:X4}" : $"{address:X6}";
+    public static string IdOf(uint address, byte value) => $"{FormatAddress(address)}_{value:X2}";
+
+    public string Id => IdOf(Address, Value);
     public List<string> Aliases { get; } = new();
 
     // Identifies what a sound plays; requests with the same hash are aliases.
@@ -63,19 +68,19 @@ internal sealed record Sound(
     // delay does not make it another sound. Leading frames that only repeat
     // what every frame writes (its idle driver rewrites NR50 each frame,
     // which jingles keep) are not the start.
-    public static ulong HashOf(int? loopStart, IEnumerable<(int Frame, ushort Address, byte Value)> writes,
-        IEnumerable<(int Frame, ushort Address, byte[] Data)> samples)
+    public static ulong HashOf(int? loopStart, IEnumerable<(int Frame, uint Address, byte Value)> writes,
+        IEnumerable<(int Frame, uint Address, byte[] Data)> samples)
     {
         var written = writes.ToList();
         var played = samples.ToList();
         var start = Start(written, played);
         var hash = 1469598103934665603UL ^ (ulong)(loopStart - start ?? -1);
         foreach (var (f, a, v) in written.Where(w => w.Frame >= start))
-            hash = (hash ^ ((ulong)(f - start) << 24 | (ulong)a << 8 | v)) * 1099511628211UL;
+            hash = (hash ^ ((ulong)(f - start) << 32 | (ulong)a << 8 | v)) * 1099511628211UL;
         // The same writes play other sounds if the DMC samples differ.
         foreach (var (f, a, data) in played.Where(b => b.Frame >= start))
         {
-            hash = (hash ^ ((ulong)(f - start) << 24 | (ulong)a << 8 | 0xC2)) * 1099511628211UL;
+            hash = (hash ^ ((ulong)(f - start) << 32 | (ulong)a << 8 | 0xC2)) * 1099511628211UL;
             foreach (var b in data)
                 hash = (hash ^ b) * 1099511628211UL;
         }
@@ -84,7 +89,7 @@ internal sealed record Sound(
 
     // First frame that writes something not written in every frame, or
     // starts a sample.
-    private static int Start(List<(int Frame, ushort Address, byte Value)> writes, List<(int Frame, ushort Address, byte[] Data)> samples)
+    internal static int Start(List<(int Frame, uint Address, byte Value)> writes, List<(int Frame, uint Address, byte[] Data)> samples)
     {
         if (writes.Count == 0)
             return samples.Count == 0 ? 0 : samples.Min(b => b.Frame);
@@ -100,34 +105,34 @@ internal sealed record Sound(
 
 // A PC authorized to clear a guarded request byte back to its idle value
 // (e.g. a fixed-bank dispatcher consuming a ring-buffer slot).
-internal sealed record ConsumerRule(ushort Address, ushort Pc, byte IdleValue);
+internal sealed record ConsumerRule(uint Address, uint Pc, byte IdleValue);
 
 // Everything a prober needs to rebuild the same base state and run the same
 // experiments as any other prober (in this or a worker process).
 internal sealed record ProbeContext(
-    ushort[] ApuPcs, int MinSp, int MaxSp, ushort[] Guarded,
-    IReadOnlyList<(ushort Address, byte Value)>? Rebase, Dictionary<ushort, byte> Frozen, ulong BaseChecksum,
-    IReadOnlyList<ConsumerRule>? Consumers = null, bool CallMode = false, ushort[]? DriverReads = null,
+    uint[] ApuPcs, long MinSp, long MaxSp, uint[] Guarded,
+    IReadOnlyList<(uint Address, byte Value)>? Rebase, Dictionary<uint, byte> Frozen, ulong BaseChecksum,
+    IReadOnlyList<ConsumerRule>? Consumers = null, bool CallMode = false, uint[]? DriverReads = null,
     IReadOnlyList<DriverBank>? DriverBanks = null);
 
 // Runs sound experiments on one machine: from a base state, poke a byte and
 // watch what the sound chip does.
 internal sealed class Prober
 {
-    private static readonly byte[] ProbeValues = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80 };
+    private static readonly byte[] ProbeValues = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x81, 0xA0 };
     private static readonly byte[] CallProbeValues = { 0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0xFF };
 
     private readonly IMachine m;
     private readonly object reachState;
     private readonly DiscoverySettings s;
     private object baseState;
-    private ProbeContext ctx = new(Array.Empty<ushort>(), 0xFFFF, 0, Array.Empty<ushort>(), null, new(), 0);
-    private HashSet<ushort> guarded = new();
-    private HashSet<(ushort Address, ushort Pc, byte IdleValue)> consumers = new();
-    private HashSet<ushort> driverReads = new();
+    private ProbeContext ctx = new(Array.Empty<uint>(), uint.MaxValue, 0, Array.Empty<uint>(), null, new(), 0);
+    private HashSet<uint> guarded = new();
+    private HashSet<(uint Address, uint Pc, byte IdleValue)> consumers = new();
+    private HashSet<uint> driverReads = new();
     private DriverBank[] driverBanks = Array.Empty<DriverBank>();
-    private readonly Dictionary<ushort, byte> guardValues = new();
-    private (Timeline Timeline, ushort[] StateRam, bool Silent)? reference;
+    private readonly Dictionary<uint, byte> guardValues = new();
+    private (Timeline Timeline, uint[] StateRam, bool Silent)? reference;
     private bool guarding;
     private bool poking;
 
@@ -152,7 +157,7 @@ internal sealed class Prober
         guarded = context.Guarded.ToHashSet();
         consumers = (context.Consumers ?? Array.Empty<ConsumerRule>())
             .Select(r => (r.Address, r.Pc, r.IdleValue)).ToHashSet();
-        driverReads = (context.DriverReads ?? Array.Empty<ushort>()).ToHashSet();
+        driverReads = (context.DriverReads ?? Array.Empty<uint>()).ToHashSet();
         driverBanks = (context.DriverBanks ?? Array.Empty<DriverBank>()).ToArray();
         reference = null;
         baseState = reachState;
@@ -177,17 +182,23 @@ internal sealed class Prober
     // read near those external call sites is included too.
     public Analysis Analyze()
     {
-        var pcs = new HashSet<ushort>();
-        var slotPc = new Dictionary<int, ushort>();
+        var pcs = new HashSet<uint>();
+        var slotPc = new Dictionary<uint, uint>();
         var banks = new HashSet<DriverBank>();
-        var callers = new HashSet<ushort>();
-        var seenStacks = new HashSet<(ushort Pc, ushort Sp)>();
-        var readers = new Dictionary<ushort, HashSet<ushort>>();
-        int minSp = 0xFFFF, maxSp = 0;
+        var callers = new HashSet<uint>();
+        var seenStacks = new HashSet<(uint Pc, uint Sp)>();
+        var readers = new Dictionary<uint, HashSet<uint>>();
+        var writers = new Dictionary<uint, HashSet<uint>>();
+        var readFrames = new Dictionary<uint, int>();
+        var lastReadFrame = new Dictionary<uint, int>();
+        var analysisFrame = 0;
+        long minSp = uint.MaxValue, maxSp = 0;
 
         m.LoadState(baseState);
         Observed((a, _, pc) =>
         {
+            if (m.IsWorkRam(a))
+                Add(writers, a, pc);
             if (!m.Chip.Owns(a)) return;
             if (pcs.Add(pc) && !m.IsWorkRam(pc))
             {
@@ -200,8 +211,8 @@ internal sealed class Prober
             var current = pc;
             foreach (var (site, target) in m.CallStack())
             {
-                if (Math.Abs(target - current) > s.DriverWindow) continue;
-                if (Math.Abs(site - current) > s.DriverWindow)
+                if (Math.Abs((long)target - current) > s.DriverWindow) continue;
+                if (Math.Abs((long)site - current) > s.DriverWindow)
                 {
                     callers.Add(site);
                     break;
@@ -211,11 +222,20 @@ internal sealed class Prober
         }, (a, pc) =>
         {
             // Skip instruction fetches of code running from RAM.
-            if (m.IsWorkRam(a) && (a < pc || a > pc + 3)) Add(readers, a, pc);
+            if (m.IsWorkRam(a) && (a < pc || a > pc + 3))
+            {
+                Add(readers, a, pc);
+                if (!lastReadFrame.TryGetValue(a, out var lf) || lf != analysisFrame)
+                {
+                    lastReadFrame[a] = analysisFrame;
+                    readFrames[a] = readFrames.GetValueOrDefault(a) + 1;
+                }
+            }
         }, () =>
         {
             for (var f = 0; f < s.AnalysisFrames; f++)
             {
+                analysisFrame = f;
                 m.RunFrames(1);
                 minSp = Math.Min(minSp, m.StackPointer);
                 maxSp = Math.Max(maxSp, m.StackPointer);
@@ -225,25 +245,35 @@ internal sealed class Prober
         driverBanks = banks.OrderBy(b => b.Address).ThenBy(b => b.Bytes).ToArray();
         ctx = ctx with { ApuPcs = pcs.Order().ToArray(), MinSp = minSp, MaxSp = maxSp, DriverBanks = driverBanks };
         var callerPcs = callers.Order().ToArray();
-        // Driver-read bytes come first so caller-window bytes (often in zero
-        // page) never push real driver candidates past MaxCandidates.
+        // Polled driver bytes (read in the most frames) come first so large
+        // transient data tables (such as Mega Drive Z80 DAC sample fetches)
+        // never push polled sound queues past MaxCandidates.
         var inDriver = readers
             .Where(r => OffStack(r.Key) && (ctx.ApuPcs.Length == 0 || r.Value.Any(InDriverAddress)))
-            .Select(r => r.Key).Order();
+            .OrderByDescending(r => readFrames.GetValueOrDefault(r.Key))
+            .ThenBy(r => r.Key)
+            .Select(r => r.Key);
         var nearCaller = ctx.ApuPcs.Length == 0
-            ? Enumerable.Empty<ushort>()
+            ? Enumerable.Empty<uint>()
             : readers
                 .Where(r => OffStack(r.Key) && !r.Value.Any(InDriverAddress) && r.Value.Any(pc => Near(callerPcs, pc, s.CallerWindow)))
-                .Select(r => r.Key).Order();
+                .OrderByDescending(r => readFrames.GetValueOrDefault(r.Key))
+                .ThenBy(r => r.Key)
+                .Select(r => r.Key);
         var candidates = inDriver.Concat(nearCaller).Take(s.MaxCandidates).Order().ToList();
-        return new Analysis(ctx.ApuPcs, minSp, maxSp, candidates, driverBanks);
+        var touched = ctx.ApuPcs.Length == 0
+            ? Array.Empty<uint>()
+            : readers.Where(r => r.Value.Any(InDriverAddress)).Select(r => r.Key)
+                .Concat(writers.Where(w => w.Value.Any(InDriverAddress)).Select(w => w.Key))
+                .Distinct().Order().ToArray();
+        return new Analysis(ctx.ApuPcs, minSp, maxSp, candidates, driverBanks, touched);
     }
 
-    private bool OffStack(ushort a) => a < ctx.MinSp - 0x40 || a > ctx.MaxSp + 0x08;
+    private bool OffStack(uint a) => a < ctx.MinSp - 0x40 || a > ctx.MaxSp + 0x08;
 
-    private bool InDriverAddress(ushort pc) => Near(ctx.ApuPcs, pc, s.DriverWindow);
+    private bool InDriverAddress(uint pc) => Near(ctx.ApuPcs, pc, s.DriverWindow);
 
-    private bool InDriver(ushort pc) => InDriverAddress(pc) && DriverBankMapped(pc);
+    private bool InDriver(uint pc) => InDriverAddress(pc) && DriverBankMapped(pc);
 
     // Checks that the sound driver's ROM bank is actually mapped into the
     // window around `pc`. Without this, game code in another switchable bank at
@@ -251,7 +281,7 @@ internal sealed class Prober
     // misclassified as driver code and its timers are never frozen. Prefer a
     // fingerprint in `pc`'s own 4 KB slot when one exists before falling back
     // to neighboring slots within DriverWindow.
-    private bool DriverBankMapped(ushort pc)
+    private bool DriverBankMapped(uint pc)
     {
         if (driverBanks.Length == 0 || m.IsWorkRam(pc))
             return true;
@@ -268,43 +298,43 @@ internal sealed class Prober
         var anyNear = false;
         foreach (var b in driverBanks)
         {
-            if (Math.Abs(b.Address - pc) > s.DriverWindow) continue;
+            if (Math.Abs((long)b.Address - pc) > s.DriverWindow) continue;
             anyNear = true;
             if (CodeBytes(b.Address) == b.Bytes) return true;
         }
         return !anyNear;
     }
 
-    private uint CodeBytes(ushort pc)
+    private uint CodeBytes(uint pc)
     {
-        var p = Math.Min(pc, (ushort)0xFFFC);
-        return (uint)(m.Peek(p) | (m.Peek((ushort)(p + 1)) << 8)
-            | (m.Peek((ushort)(p + 2)) << 16) | (m.Peek((ushort)(p + 3)) << 24));
+        var p = pc <= 0xFFFF ? Math.Min(pc, 0xFFFCu) : Math.Min(pc, 0x00FF_FFFCu);
+        return (uint)(m.Peek(p) | (m.Peek(p + 1) << 8)
+            | (m.Peek(p + 2) << 16) | (m.Peek(p + 3) << 24));
     }
 
-    private static bool Near(ushort[] sorted, ushort pc, int window)
+    private static bool Near(uint[] sorted, uint pc, int window)
     {
         if (sorted.Length == 0) return false;
         var i = Array.BinarySearch(sorted, pc);
         if (i >= 0) return true;
         i = ~i;
-        return i < sorted.Length && sorted[i] - pc <= window
-               || i > 0 && pc - sorted[i - 1] <= window;
+        return i < sorted.Length && (long)sorted[i] - pc <= window
+               || i > 0 && (long)pc - sorted[i - 1] <= window;
     }
 
-    private static void Add(Dictionary<ushort, HashSet<ushort>> map, ushort key, ushort pc)
+    private static void Add(Dictionary<uint, HashSet<uint>> map, uint key, uint pc)
     {
-        if (!map.TryGetValue(key, out var set)) map[key] = set = new HashSet<ushort>();
+        if (!map.TryGetValue(key, out var set)) map[key] = set = new HashSet<uint>();
         if (set.Count < 64) set.Add(pc);
     }
 
     // ---- probe and sweep ------------------------------------------------------
     // Pokes a few values into each byte (or invokes each candidate routine in
     // CallMode) and, if the sound chip reacts, tries all 256 values.
-    public List<AddressReport> Sweep(IReadOnlyList<ushort> candidates) =>
+    public List<AddressReport> Sweep(IReadOnlyList<uint> candidates) =>
         ctx.CallMode ? SweepRoutines(candidates) : SweepRam(candidates);
 
-    private List<AddressReport> SweepRam(IReadOnlyList<ushort> candidates)
+    private List<AddressReport> SweepRam(IReadOnlyList<uint> candidates)
     {
         m.LoadState(baseState);
         var baseValues = candidates.ToDictionary(c => c, m.Peek);
@@ -319,7 +349,7 @@ internal sealed class Prober
         foreach (var c in candidates)
         {
             var baseValue = baseValues[c];
-            var consumerPcs = new HashSet<ushort>();
+            var consumerPcs = new HashSet<uint>();
             var responses = ProbeValues.Where(v => v != baseValue)
                 .Select(v => Probe(c, v, baseValue, probeReference, refValues[c], consumerPcs)).OfType<Response>().ToList();
             if (responses.Count > 0)
@@ -335,7 +365,7 @@ internal sealed class Prober
         return reports;
     }
 
-    private List<AddressReport> SweepRoutines(IReadOnlyList<ushort> routines)
+    private List<AddressReport> SweepRoutines(IReadOnlyList<uint> routines)
     {
         m.LoadState(baseState);
         var probeReference = Recorder.Record(m, s.ProbeFrames);
@@ -356,14 +386,14 @@ internal sealed class Prober
         return reports;
     }
 
-    private Response? ProbeCall(ushort address, byte value, Timeline probeReference)
+    private Response? ProbeCall(uint address, byte value, Timeline probeReference)
     {
         Timeline t;
         var calledDriver = false;
         var touchedDriverRam = false;
         var touchedHardware = false;
-        var externalRamWrites = new HashSet<ushort>();
-        var callWrites = new List<(ushort Address, byte Value)>();
+        var externalRamWrites = new HashSet<uint>();
+        var callWrites = new List<(uint Address, byte Value)>();
         var previous = m.Write;
         m.Write = (a, v, pc) =>
         {
@@ -431,11 +461,11 @@ internal sealed class Prober
         return differs ? new Response(value, signature, true, true) : null;
     }
 
-    private Response? Probe(ushort address, byte value, byte baseValue, Timeline probeReference, byte[] refValues, HashSet<ushort> consumerPcs)
+    private Response? Probe(uint address, byte value, byte baseValue, Timeline probeReference, byte[] refValues, HashSet<uint> consumerPcs)
     {
         var values = new byte[s.ProbeFrames];
         var settle = Math.Min(4, values.Length);
-        var writers = new HashSet<ushort>();
+        var writers = new HashSet<uint>();
         var frame = 0;
         var previous = m.Write;
         Timeline t;
@@ -488,11 +518,11 @@ internal sealed class Prober
     // Work RAM bytes read near `pcs` in the current base state. After rebasing
     // a ring-buffer queue (DuckTales $C8-$CF), consuming the stop command
     // advances the read index so the dispatcher now reads the next slot.
-    public List<ushort> ReadsNear(IReadOnlyList<ushort> pcs)
+    public List<uint> ReadsNear(IReadOnlyList<uint> pcs)
     {
         if (pcs.Count == 0) return new();
         var sorted = pcs.Distinct().Order().ToArray();
-        var reads = new HashSet<ushort>();
+        var reads = new HashSet<uint>();
         m.LoadState(baseState);
         Observed(OnWrite, (a, pc) =>
         {
@@ -506,11 +536,11 @@ internal sealed class Prober
     // Work RAM the driver reads or writes while it plays: its state. Code
     // near the driver also handles game state, so only the pages that hold
     // the request bytes count: drivers keep their state with them.
-    public List<ushort> DriverRam()
+    public List<uint> DriverRam()
     {
         var pages = guarded.Select(a => a >> 8).ToHashSet();
-        var touched = new HashSet<ushort>();
-        void Touch(ushort a, ushort pc)
+        var touched = new HashSet<uint>();
+        void Touch(uint a, uint pc)
         {
             if (pages.Contains(a >> 8) && m.IsWorkRam(a) && InDriver(pc) && OffStack(a) && (a < pc || a > pc + 3) && !guarded.Contains(a))
                 touched.Add(a);
@@ -521,7 +551,7 @@ internal sealed class Prober
         return touched.Order().ToList();
     }
 
-    public List<(ushort, byte)> ValuesIn(object state, IEnumerable<ushort> addresses)
+    public List<(uint, byte)> ValuesIn(object state, IEnumerable<uint> addresses)
     {
         m.LoadState(state);
         var values = addresses.Select(a => (a, m.Peek(a))).ToList();
@@ -532,7 +562,7 @@ internal sealed class Prober
     // ---- silence ----------------------------------------------------------------
     // Silent = from frame 60 to 180 every frame makes the same writes (often
     // none, or the same register refreshes). A request that silences the base is the driver's "stop" command.
-    public bool IsSilentAfter((ushort Address, byte Value)? request)
+    public bool IsSilentAfter((uint Address, byte Value)? request)
     {
         const int from = 60, to = 180;
         try
@@ -560,15 +590,40 @@ internal sealed class Prober
     // code too: when freezing game RAM changes a non-uniform per-frame driver
     // entry cadence (or stops a divided driver), bisect to leave only the
     // byte(s) controlling that cadence unfrozen.
-    public Dictionary<ushort, byte> GameOwnedRam()
+    public Dictionary<uint, byte> GameOwnedRam()
     {
-        var gameOwned = new HashSet<ushort>();
+        var gameOwned = new HashSet<uint>();
+        // On Mega Drive the Z80 is the dedicated sound coprocessor, so Z80 RAM
+        // ($A00000-$A01FFF) belongs to sound rather than game timers; likewise
+        // a 68000 driver's 1 KB RAM block around its queue and bytes touched by
+        // the driver during Analyze hold dormant channel state that a title-to-
+        // demo ClearRAM (Sonic 1) must not freeze. On NES/GB every byte written
+        // by non-driver code is frozen as before.
+        var isMd = m.Chip.Name == "md";
+        var driverNow = isMd ? new HashSet<uint>(driverReads) : new HashSet<uint>();
+        var mdDriverBlocks = isMd && !ctx.CallMode
+            ? guarded.Where(g => g >= 0x00FF_0000).Select(g => g & ~0x3FFu).ToHashSet()
+            : null;
         m.LoadState(baseState);
         Observed((a, _, pc) =>
         {
-            if (m.IsWorkRam(a) && !InDriver(pc) && OffStack(a) && !guarded.Contains(a))
+            if (!m.IsWorkRam(a) || !OffStack(a) || guarded.Contains(a))
+                return;
+            if (isMd && (a is >= 0x00A0_0000 and <= 0x00A0_1FFF
+                         || mdDriverBlocks is not null && mdDriverBlocks.Contains(a & ~0x3FFu)))
+                return;
+            if (InDriver(pc))
+                driverNow.Add(a);
+            else
                 gameOwned.Add(a);
         }, null, () => Isolated(() => m.RunFrames(300)));
+
+        // On Mega Drive, never freeze bytes the sound driver itself read or
+        // wrote (either while playing during Analyze or now): a title-to-demo
+        // transition inside the 300-frame window (Sonic 1) clears WRAM from
+        // game code and would otherwise freeze the dormant driver's channel state.
+        if (isMd)
+            gameOwned.ExceptWith(driverNow);
 
         m.LoadState(baseState);
         var frozen = gameOwned.Order().ToDictionary(a => a, m.Peek);
@@ -580,14 +635,16 @@ internal sealed class Prober
         return frozen;
     }
 
-    private void UnfreezeCadenceBytes(Dictionary<ushort, byte> frozen)
+    private void UnfreezeCadenceBytes(Dictionary<uint, byte> frozen)
     {
         // 24 frames cover 6 full cycles of a 5/4 divider and nearly 5 of 6/5,
         // short enough that attract-mode timers never fire yet long enough to
         // separate uniform 1x/frame drivers from fractional PAL dividers.
+        // A real tempo divider enters the driver 1-2 times per frame; high
+        // entry counts indicate interleaving rather than a divider.
         const int frames = 24;
         var unfrozen = DriverCadence(new(), frames);
-        if (unfrozen.Total == 0 || unfrozen.Min == unfrozen.Max)
+        if (unfrozen.Total == 0 || unfrozen.Min == unfrozen.Max || unfrozen.Max > 8)
             return;
         var allFrozen = DriverCadence(frozen, frames);
         if (allFrozen.Total == unfrozen.Total)
@@ -598,14 +655,14 @@ internal sealed class Prober
         if (unfrozen.Min == 0 && allFrozen.Total > 0)
             return;
 
-        var keepers = new HashSet<ushort>();
+        var keepers = new HashSet<uint>();
         FindCadenceBytes(frozen.Keys.ToList(), frozen, unfrozen.Total, frames, keepers);
         foreach (var a in keepers)
             frozen.Remove(a);
     }
 
-    private void FindCadenceBytes(List<ushort> candidates, Dictionary<ushort, byte> all, int target,
-        int frames, HashSet<ushort> keepers)
+    private void FindCadenceBytes(List<uint> candidates, Dictionary<uint, byte> all, int target,
+        int frames, HashSet<uint> keepers)
     {
         // Tempo dividers need at most a couple of bytes; cap at 4 so a noisy
         // driver can never unfreeze wide swaths of game RAM.
@@ -614,7 +671,7 @@ internal sealed class Prober
         if (candidates.Count == 1)
         {
             var a = candidates[0];
-            if (DriverCadence(new Dictionary<ushort, byte> { [a] = all[a] }, frames).Total != target)
+            if (DriverCadence(new Dictionary<uint, byte> { [a] = all[a] }, frames).Total != target)
                 keepers.Add(a);
             return;
         }
@@ -629,7 +686,7 @@ internal sealed class Prober
 
     // Counts transitions from non-driver code into the driver over `frames`
     // frames with `frozen` restored at each frame end.
-    private (int Total, int Min, int Max) DriverCadence(Dictionary<ushort, byte> frozen, int frames)
+    private (int Total, int Min, int Max) DriverCadence(Dictionary<uint, byte> frozen, int frames)
     {
         var savedFrozen = ctx.Frozen;
         ctx = ctx with { Frozen = frozen };
@@ -639,8 +696,14 @@ internal sealed class Prober
         var frameEntries = 0;
         var inDriver = false;
 
-        void Track(ushort pc)
+        var isMd = m.Chip.Name == "md";
+        void Track(uint pc)
         {
+            // On Mega Drive the Z80 sound CPU runs concurrently with the 68000
+            // on its own VBlank independent of 68k game RAM; ignore Z80 PCs so
+            // 68k/Z80 interleaving does not look like a 68k tempo divider.
+            if (isMd && pc is >= 0x00A0_0000 and <= 0x00A0_1FFF)
+                return;
             var now = InDriver(pc);
             if (now && !inDriver) frameEntries++;
             inDriver = now;
@@ -696,7 +759,7 @@ internal sealed class Prober
     // Runs an experiment that watches the bus itself. The prober's own
     // observer is back afterwards even if the game crashes, so the experiment
     // does not go on watching the next one.
-    private void Observed(Action<ushort, byte, ushort> write, Action<ushort, ushort>? read, Action action)
+    private void Observed(Action<uint, byte, uint> write, Action<uint, uint>? read, Action action)
     {
         m.Write = write;
         m.Read = read;
@@ -711,18 +774,18 @@ internal sealed class Prober
         }
     }
 
-    private void ApplyRequest(ushort address, byte value)
+    private void ApplyRequest(uint address, byte value)
     {
         if (ctx.CallMode)
         {
             if (!m.Call(address, value))
-                throw new InvalidOperationException($"sound routine 0x{address:X4}(0x{value:X2}) did not return");
+                throw new InvalidOperationException($"sound routine 0x{Sound.FormatAddress(address)}(0x{value:X2}) did not return");
             return;
         }
         Poke(address, value);
     }
 
-    private void Poke(ushort address, byte value)
+    private void Poke(uint address, byte value)
     {
         poking = true;
         m.Poke(address, value);
@@ -740,7 +803,7 @@ internal sealed class Prober
         poking = false;
     }
 
-    private void OnWrite(ushort address, byte value, ushort pc)
+    private void OnWrite(uint address, byte value, uint pc)
     {
         // In CallMode, `guarded` holds ROM subroutine addresses (which overlap
         // cartridge MBC registers on GB), never RAM bytes to guard.
@@ -759,22 +822,21 @@ internal sealed class Prober
     private ulong Checksum()
     {
         var h = 1469598103934665603UL;
-        for (var a = 0; a < 0x10000; a++)
-            if (m.IsWorkRam((ushort)a))
-                h = (h ^ m.Peek((ushort)a)) * 1099511628211UL;
+        foreach (var a in m.WorkRamAddresses())
+            h = (h ^ m.Peek(a)) * 1099511628211UL;
         return h;
     }
 
     // ---- capture --------------------------------------------------------------
     // The untriggered run, the RAM that stays static in it (state a triggered
     // sound owns, so a repeat of it marks a loop) and whether it is silent.
-    private (Timeline Timeline, ushort[] StateRam, bool Silent) Reference()
+    private (Timeline Timeline, uint[] StateRam, bool Silent) Reference()
     {
         if (reference is { } cached)
             return cached;
 
         m.LoadState(baseState);
-        var ram = Enumerable.Range(0, 0x10000).Select(a => (ushort)a).Where(m.IsWorkRam).ToArray();
+        var ram = m.WorkRamAddresses().ToArray();
         var first = ram.Select(m.Peek).ToArray();
         var changed = new bool[ram.Length];
         var audible = false;
@@ -790,7 +852,7 @@ internal sealed class Prober
     }
 
     // Records one request until its sound ends, loops or hits the time limit.
-    public Sound Capture(ushort address, byte value)
+    public Sound Capture(uint address, byte value)
     {
         var (refTimeline, stateRam, refSilent) = Reference();
         m.LoadState(baseState);
@@ -800,14 +862,14 @@ internal sealed class Prober
         // Any sound-chip writes made synchronously inside a direct routine call
         // belong at the start of frame 0 (and DMC sample starts must be caught
         // before ApplyRequest runs).
-        var callWrites = new List<(ushort Address, byte Value)>();
+        var callWrites = new List<(uint Address, byte Value)>();
         var inCall = false;
 
         // DMC samples play from cartridge memory, which a VGM player lacks:
         // keep the bytes each sample start points at, as banked at that moment.
         // Which starts need loading depends on the loop, known only at the end.
-        var played = new List<(int Frame, ushort Address, byte[] Data)>();
-        var last = new Dictionary<ushort, byte[]>();
+        var played = new List<(int Frame, uint Address, byte[] Data)>();
+        var last = new Dictionary<uint, byte[]>();
         var observer = m.Write;
         m.Write = (a, v, pc) =>
         {
@@ -828,11 +890,12 @@ internal sealed class Prober
             }
         };
 
-        var diffs = new List<List<(ushort Address, byte Value)>>();
+        var diffs = new List<List<(uint Address, byte Value)>>();
+        var diffOffsets = new List<List<int>>();
         var active = new List<int>();             // running count of frames with new writes
         var states = new Dictionary<(ulong, ulong), int>();
         var hashes = new List<ulong>();
-        var flatWrites = new List<(ushort Address, byte Value)>();
+        var flatWrites = new List<(uint Address, byte Value)>();
         var frameWriteEnd = new List<int>();      // flatWrites.Count after each frame
         var lastActive = -1;
         var lastAudible = -1;
@@ -850,14 +913,28 @@ internal sealed class Prober
             Isolated(() => Recorder.Extend(m, timeline, s.MaxFrames, f =>
             {
                 if (f == 0 && callWrites.Count > 0)
+                {
                     timeline.Frames[0].InsertRange(0, callWrites);
+                    timeline.Offsets[0].InsertRange(0, Enumerable.Repeat(0, callWrites.Count));
+                }
                 var frameWrites = timeline.Frames[f];
                 var curWriteStart = flatWrites.Count;
-                flatWrites.AddRange(frameWrites);
+                var loopFrameHash = 1469598103934665603UL;
+                foreach (var w in frameWrites)
+                {
+                    // Raw YM2612 DAC PCM stream ($2A) writes ~250 bytes/frame
+                    // from the asynchronous Z80; a 1-sample phase shift across
+                    // VBlank must not reject a real FM/PSG loop.
+                    if (IsPcmStream(w.Address))
+                        continue;
+                    flatWrites.Add(w);
+                    loopFrameHash = (loopFrameHash ^ ((ulong)w.Address << 8 | w.Value)) * 1099511628211UL;
+                }
                 frameWriteEnd.Add(flatWrites.Count);
-                var diff = timeline.DiffFrame(f, refTimeline);
+                var (diff, dOff) = timeline.DiffFrameWithOffsets(f, refTimeline);
                 diffs.Add(diff);
-                hashes.Add(timeline.FrameHash(f));
+                diffOffsets.Add(dOff);
+                hashes.Add(loopFrameHash);
                 active.Add((f > 0 ? active[f - 1] : 0) + (diff.Count > 0 ? 1 : 0));
                 if (refSilent && m.Audible)
                     lastAudible = f;
@@ -889,6 +966,8 @@ internal sealed class Prober
                     var ok = true;
                     foreach (var w in frameWrites)
                     {
+                        if (IsPcmStream(w.Address))
+                            continue;
                         if (cursor >= curWriteStart || flatWrites[cursor] != w)
                         {
                             ok = false;
@@ -916,7 +995,7 @@ internal sealed class Prober
                 else if (stateRam.Length > 0)
                 {
                     var key = SoundState(stateRam);
-                    if (!states.TryAdd(key, f) && active[f] - active[states[key]] > 0)
+                    if (!states.TryAdd(key, f) && active[f] - active[states[key]] > 0 && frameWriteEnd[f] > frameWriteEnd[states[key]])
                     {
                         var prev = states[key];
                         var length = f - prev;
@@ -927,7 +1006,8 @@ internal sealed class Prober
 
                 // Fallback for drivers whose state never repeats exactly.
                 if (pending == null && f >= 720 && f % 240 == 0 && FindPeriod(hashes, 120) is var (ps, pl)
-                    && active[ps + pl - 1] - (ps > 0 ? active[ps - 1] : 0) > 0)
+                    && active[ps + pl - 1] - (ps > 0 ? active[ps - 1] : 0) > 0
+                    && frameWriteEnd[ps + pl - 1] > (ps > 0 ? frameWriteEnd[ps - 1] : 0))
                 {
                     loopStart = ps;
                     loopFrames = pl;
@@ -965,21 +1045,34 @@ internal sealed class Prober
 
         // Music replaces whatever played before, so it is kept whole; effects
         // keep only what they added on top of the reference.
-        var writes = new List<(int, ushort, byte)>();
+        var writes = new List<(int, uint, byte)>();
+        var offsets = new List<int>();
+        var anyOffset = false;
         for (var f = 0; f < frames; f++)
-            foreach (var (a, v) in kind is "music" or "jingle" ? timeline.Frames[f] : diffs[f])
-                writes.Add((f, a, v));
+        {
+            var src = kind is "music" or "jingle" ? timeline.Frames[f] : diffs[f];
+            var off = kind is "music" or "jingle" ? timeline.Offsets[f] : diffOffsets[f];
+            for (var i = 0; i < src.Count; i++)
+            {
+                writes.Add((f, src[i].Address, src[i].Value));
+                var o = i < off.Count ? off[i] : 0;
+                offsets.Add(o);
+                if (o > 0) anyOffset = true;
+            }
+        }
 
         var samples = SampleMemory.Blocks(played, frames, loopStart);
         var hash = Sound.HashOf(loopStart, writes, samples);
 
-        return new Sound(address, value, kind, end, frames, loopStart, loopFrames, channels, hash, init, writes, samples, ctx.CallMode);
+        return new Sound(address, value, kind, end, frames, loopStart, loopFrames, channels, hash, init, writes, samples, ctx.CallMode, anyOffset ? offsets : null);
     }
 
-    private byte[] Read(ushort start, int length) =>
-        Enumerable.Range(0, length).Select(i => m.Peek((ushort)(start + i))).ToArray();
+    private static bool IsPcmStream(uint address) => address == SoundChip.MegaDriveYmPort0 + 0x2A;
 
-    private (ulong, ulong) SoundState(ushort[] stateRam)
+    private byte[] Read(uint start, int length) =>
+        Enumerable.Range(0, length).Select(i => m.Peek(start + (uint)i)).ToArray();
+
+    private (ulong, ulong) SoundState(uint[] stateRam)
     {
         ulong h1 = 1469598103934665603UL, h2 = 0x9E3779B97F4A7C15UL;
         foreach (var a in stateRam)

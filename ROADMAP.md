@@ -138,9 +138,55 @@ Dream Land (GB); Super Mario Bros. 1 and 3, Mega Man 2, Zelda (NES).
   85 sfx, 19 of 20 vgmrips.net names matched), with NTSC regressions
   checked on SMB1 (1.7 min, 88.7 s overworld / 12.6 s underground) and
   Zelda (1.4 min, 5 music, 3 jingles, 29 sfx, all 15 names).
+- Multi-register & bank-wide routine scanning, twin-entry deduplication and
+  garbage-music suspect rules: `NesMachine.ScanRoutines` now scans
+  `LDA`/`LDX`/`LDY #imm; JSR` across `$8000-$FFFF` (catching MMC3 mode 1
+  fixed-bank dispatchers like Konami's TMNT III `$919E` and X-register
+  music callers like Terminator 2 `$C79D`, bucketed by register and bank
+  half), and `GameBoyMachine.ScanRoutines` covers `A`/`B`/`C`/`E`;
+  `Discovery` compares unsilenced routines when RAM failed to silence,
+  deduplicates identical sweep signatures across twin queues before
+  capturing (`$008C`/`$008D` in The NewZealand Story), and merges twin
+  entry points that differ only by frame-0 silence-reset writes (Ufouria
+  `$E8E5`/`$E8FA`); `GameHints.KnownRequestsFor` infers a dedicated music
+  queue's valid IDs when an NSF pairs >=80% of its tracks onto it by
+  signature, and `Suspects` flags unnamed sub-second buzz loops and
+  unlooped 240 s `max` captures once a rip has real looping music.
+  Measured results: TMNT III (Konami MMC3) goes from 0 music / 1 sfx to
+  1.7 min (19 music, 20 jingles, 144 sfx, 29 of 31 named); Ufouria
+  (Europe, Sunsoft PAL) drops from 4.5 min with a doubled catalog to
+  2.6 min (8 music, 6 jingles, 38 sfx, all 13 named, 0 duplicates);
+  The NewZealand Story (Europe, Software Creations PAL) drops from
+  6.7 min / 39 music to 3.0 min (6/6 real music, 4 jingles, 43 sfx,
+  all 10 named, 108 suspects skipped); Terminator 2 (USA, Software
+  Creations) goes from 0/8 to 7/8 tracks named (including the 79.9 s
+  Title Screen) and 27 sfx in 3.3 min (91 suspects skipped).
 - Emulator libraries published to NuGet (`Zafiro.GameBoy.Debug.Emulator`,
-  `Zafiro.Nes.Debug.Emulator`); public repository; Fleet project; first
-  release (0.1.0, tagged).
+  `Zafiro.Nes.Debug.Emulator`, `Zafiro.MegaDrive.Debug.Emulator`); public
+  repository; Fleet project; first release (0.1.0, tagged).
+- Sega Mega Drive / Genesis support (`Zafiro.MegaDrive.Debug.Emulator` 0.0.2,
+  NTSC and PAL): widened the discovery engine and wire protocol to 24-bit
+  addresses (`$000000-$3FFFFF` 68k ROM, `$A00000-$A01FFF` Z80 RAM/PCs,
+  `$FF0000-$FFFFFF` 68k WRAM) with virtual sound registers for YM2612 Port 0/1
+  and SN76489 PSG; VGM 1.61 writer emits YM2612 (`0x52`/`0x53`), SN76489
+  (`0x50`) and exact intra-frame sample waits for Z80 DAC (`$2A`) PCM streams;
+  `Analyze` ranks candidate bytes by read-frame frequency so DAC sample fetches
+  do not crowd out polled queues; `GameOwnedRam` excludes Z80 RAM, driver-touched
+  bytes and 1 KB 68k driver blocks and ignores Z80 PCs in `DriverCadence` so
+  68k/Z80 interleaving does not unfreeze 68k demo timers; loop confirmation
+  ignores raw `$2A` PCM stream jitter while keeping all DAC writes in the VGM;
+  `Suspects` keeps dense secondary tables past a gap (SMPS music `$81-$93` +
+  SFX `$A0-$D0`) while flagging sparse strays; online hints identify `.bin`/`.md`/
+  deinterleaved `.smd` ROMs in the No-Intro Mega Drive DAT and pair tracks from
+  vgmrips.net by YM2612 FM melody. Measured results with no profiles: Sonic the
+  Hedgehog (SMPS 68k + Z80 DAC) rips in 5.6 min (`FFF00A = E4` silence rebase,
+  11 music [9 looped], 9 jingles including the 121.5 s Staff Roll, 46 sfx, 18 of
+  19 vgmrips.net names matched); Streets of Rage (SMPS 68k + Z80 DAC) rips in
+  6.5 min (`FFF009 = FF` silence rebase, all 16 of 16 vgmrips.net tracks
+  captured and named with 15 looped up to 201.9 s, plus 54 sfx); Castlevania:
+  Bloodlines (Konami Z80 driver) discovers queue `A01E18` from an idle silent
+  base; Sonic 2 (SMPS Z80) discovers queue `A01B89` and savestate replay is
+  deterministic (`bench`: 184-355 fps, 1.6-2.1 ms savestates).
 
 ## 1. Quality of the rips
 
@@ -151,7 +197,10 @@ Dream Land (GB); Super Mario Bros. 1 and 3, Mega Man 2, Zelda (NES).
 1. **Loop detection on real music.** On SML (silenced base), most tracks
    (`DFE8` 03-09, 0B, 11-13) run to the 240 s cap without a loop. Check what
    changes in the "static RAM" state hash between periods (frozen bytes,
-   counters) and why the write-hash fallback misses them.
+   counters) and why the write-hash fallback misses them. Conversely, the
+   3-repeat write-hash fallback (`FindPeriod(hashes, 120)`) can fire early
+   on progressive 4-bar ostinato riffs whose driver state has not repeated
+   (Terminator 2 stage themes cutting at 2.1-3.2 s loops).
 2. **Time per game.** SML takes 11-16 min, almost all of it captures that
    hit the cap (garbage music values and unlooped tracks). Ideas: once a
    community rip lists the values of a queue, capture those first and the
@@ -160,21 +209,19 @@ Dream Land (GB); Super Mario Bros. 1 and 3, Mega Man 2, Zelda (NES).
 3. **Re-check every test ROM** with the current engine and record the
    results here: Tetris (found DFE0/DFE8/DFF0/DFF8, rebased on `DFE8 = FF`,
    138 sounds, too many musics), Kirby (GB), SMB1, Zelda, SML2.
-4. **Suspect rules for garbage music.** Music that never loops or ends
-   within the cap is likely garbage; consider marking it suspect.
-5. **Effect names.** Community rips name music only. Built-in profiles
+4. **Effect names.** Community rips name music only. Built-in profiles
    keyed by ROM CRC name effects (Link's Awakening, from its disassembly);
    more need a disassembly with named constants or curation by ear. Naming
    them from the code that requests them (e.g. the request next to a BCD
    increment of a counter) does not generalise.
-6. **NSF rips without playlists** (SMB3, Zelda): names now come from the
+5. **NSF rips without playlists** (SMB3, Zelda): names now come from the
    vgmrips.net pack when there is one (Zelda: all 15; SMB3 has a pack but
    is not re-checked yet). Look for NSFe sets (`tlbl` chunk) for games
    without a pack.
-7. **Other argument-passing conventions for sound routines.** Direct routine
-   probing currently scans `LDA #imm; JSR` (NES) and `LD A,imm; CALL` (GB);
-   extend if games pass sound IDs in `X`/`Y`/`B`/`C` or through bank-switch
-   trampolines.
+6. **Zero-argument stop routines and indirect trampolines.** Terminator 2
+   stops music via a zero-argument routine (`$C813`) rather than a stop ID;
+   supporting zero-arg stoppers or bank-switch trampolines could silence
+   more routine-based engines cleanly.
 
 ## 2. Nice to have
 

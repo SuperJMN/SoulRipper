@@ -45,6 +45,17 @@ public sealed class RomFileTests : IDisposable
         Assert.False(File.Exists(extracted));
     }
 
+    [Theory]
+    [InlineData("game.SMC")]
+    [InlineData("game.sfc")]
+    public void Super_nes_roms_are_identified_inside_archives(string name)
+    {
+        using var file = RomFile.Open(Zip((name, new byte[32768])));
+
+        Assert.Equal("snes", file.SystemId);
+        Assert.Equal(name, file.Name);
+    }
+
     [Fact]
     public void An_archive_without_a_rom_is_rejected()
     {

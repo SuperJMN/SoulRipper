@@ -17,10 +17,10 @@
     <ToolCommandName>soulripper</ToolCommandName>
     <PackageId>SoulRipper.Tool</PackageId>
     <Title>SoulRipper</Title>
-    <Description>Rips the music, jingles and sound effects of NES, Game Boy and Sega Mega Drive / Genesis ROMs to VGM files, with no per-game setup: it finds the game's sound requests by itself and names the tracks from community rips.</Description>
+    <Description>Rips the music, jingles and sound effects of NES, Game Boy and Sega Mega Drive / Genesis ROMs to VGM files, with no per-game setup: it finds the game's sound requests by itself and names the tracks from community rips. Also extracts music from supported Super NES N-SPC banks to SPC and stereo VGM using libgme.</Description>
     <Authors>SuperJMN</Authors>
     <Company>José Manuel Nieto (@SuperJMN)</Company>
-    <PackageTags>nes;gameboy;megadrive;genesis;ym2612;vgm;music;sound-effects;ripper;chiptune;emulator</PackageTags>
+    <PackageTags>nes;snes;spc;gameboy;megadrive;genesis;ym2612;vgm;music;sound-effects;ripper;chiptune;emulator</PackageTags>
     <PackageLicenseExpression>MIT AND WTFPL AND GPL-3.0-or-later</PackageLicenseExpression>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <PackageReadmeFile>README.md</PackageReadmeFile>

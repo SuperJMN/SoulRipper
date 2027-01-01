@@ -6,6 +6,13 @@ Dream Land (GB); Super Mario Bros. 1 and 3, Mega Man 2, Zelda (NES).
 
 ## Done
 
+- Super NES music from Zelda-style N-SPC uploads (`.sfc`, `.smc`, archives).
+  The USA *A Link to the Past* ROM (CRC32 `777AAC2F`) yields 33 distinct
+  tracks, 25 looped and 8 finite, including the 229.3 s ending and 232.9 s
+  staff roll. Game_Music_Emu runs the cartridge driver offline. Each track
+  has an SPC and a VGM 1.61 stereo PCM mix using YMZ280B. All 33 VGZ files
+  were rendered with libvgm, including a second pass of each loop.
+
 - C# tool (`soulripper`, PackageId `SoulRipper.Tool`) replacing the Python
   scripts, FCEUX and `gbsweep`: discovery engine, worker pool, NSF/GBS
   players, online hints (No-Intro + joshw.info), VGM writer, output folders,
@@ -224,6 +231,9 @@ Dream Land (GB); Super Mario Bros. 1 and 3, Mega Man 2, Zelda (NES).
    more routine-based engines cleanly.
 
 ## 2. Nice to have
+
+- More SNES sound drivers, N-SPC variants with other port and bank layouts,
+  and sound effect discovery.
 
 - `--keep-suspect` per kind; a summary of suspects by reason.
 - Game Boy Color double speed and other systems (SMS/Game Gear PSG, whose

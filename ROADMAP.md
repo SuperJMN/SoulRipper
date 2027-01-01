@@ -1,8 +1,13 @@
 # Roadmap
 
-State of SoulRipper and what is left, in order. Measurements come from the
-test ROMs: Super Mario Land (SML), Super Mario Land 2 (SML2), Tetris, Kirby's
-Dream Land (GB); Super Mario Bros. 1 and 3, Mega Man 2, Zelda (NES).
+See the [README](README.md) for current commands, supported formats and
+limitations. The [completed work](#done) below records measurements from
+individual changes across NES, Game Boy, Mega Drive and Super NES. Counts
+and timings are historical and can vary by revision, ROM and machine.
+
+Open work covers [rip quality](#1-quality-of-the-rips) and
+[additional features](#2-nice-to-have). SML and SML2 refer to Super Mario
+Land and its sequel. SMB refers to Super Mario Bros.
 
 ## Done
 
@@ -16,7 +21,7 @@ Dream Land (GB); Super Mario Bros. 1 and 3, Mega Man 2, Zelda (NES).
 - C# tool (`soulripper`, PackageId `SoulRipper.Tool`) replacing the Python
   scripts, FCEUX and `gbsweep`: discovery engine, worker pool, NSF/GBS
   players, online hints (No-Intro + joshw.info), VGM writer, output folders,
-  draft profiles; 65 unit tests.
+  draft profiles and a ROM-free test suite.
 - Silencing the base state: request stoppers (`$FF` first), validated so
   that garbage values that hang or reset the game and pause flags are
   rejected; driver-RAM reset as a fallback; set-based silence check (some
@@ -95,11 +100,11 @@ Dream Land (GB); Super Mario Bros. 1 and 3, Mega Man 2, Zelda (NES).
   and named), 4 jingles, 36 sfx instead of 1859 silent 0.02 s channel-pitch
   artifacts.
 - Direct sound-routine invocation (`IMachine.Call` + `RoutineCandidates`):
-  when RAM probing finds fewer than two music/jingle tracks, discovery scans
-  the ROM for subroutines called with distinct immediates in `A`
-  (`LDA #imm; JSR addr` on NES, `LD A,imm; CALL addr` on GB), probes those
-  that enter the driver or write a small queue read by it, rebases on
-  silence and captures them directly. Kirby's Adventure (HAL, direct calls
+  the initial implementation scanned for subroutines called with
+  distinct immediate values in `A` (`LDA #imm; JSR addr` on NES,
+  `LD A,imm; CALL addr` on GB). It probed routines that entered the
+  driver or wrote a small queue read by it, looked for a silent base
+  state and captured the sounds directly. Kirby's Adventure (HAL, direct calls
   `$F859`/`$F826`, no RAM queue) now rips in ~2-3 min with 39 music (38
   looped), 9 jingles and 92 sfx (49 named) instead of 2 silent 0.08 s
   artifacts; Mega Man 2 (Capcom, count-indexed buffer enqueued via `$C051`)
@@ -175,7 +180,8 @@ Dream Land (GB); Super Mario Bros. 1 and 3, Mega Man 2, Zelda (NES).
   NTSC and PAL): widened the discovery engine and wire protocol to 24-bit
   addresses (`$000000-$3FFFFF` 68k ROM, `$A00000-$A01FFF` Z80 RAM/PCs,
   `$FF0000-$FFFFFF` 68k WRAM) with virtual sound registers for YM2612 Port 0/1
-  and SN76489 PSG; VGM 1.61 writer emits YM2612 (`0x52`/`0x53`), SN76489
+  and SN76489 PSG. Direct calls also cover 68000 sound dispatchers
+  that take a request in `D0`. The VGM 1.61 writer emits YM2612 (`0x52`/`0x53`), SN76489
   (`0x50`) and exact intra-frame sample waits for Z80 DAC (`$2A`) PCM streams;
   `Analyze` ranks candidate bytes by read-frame frequency so DAC sample fetches
   do not crowd out polled queues; `GameOwnedRam` excludes Z80 RAM, driver-touched
@@ -201,26 +207,27 @@ Dream Land (GB); Super Mario Bros. 1 and 3, Mega Man 2, Zelda (NES).
    ROMs with no profile and record which fail and why (no triggers, wrong
    reach, request mechanism the engine does not cover). It tells whether
    the remaining work is a handful of generic strategies or a long tail.
-1. **Loop detection on real music.** On SML (silenced base), most tracks
-   (`DFE8` 03-09, 0B, 11-13) run to the 240 s cap without a loop. Check what
+1. **Loop detection on real music.** In an earlier silenced SML run, most tracks
+   (`DFE8` 03-09, 0B, 11-13) ran to the 240 s cap without a loop. Check what
    changes in the "static RAM" state hash between periods (frozen bytes,
    counters) and why the write-hash fallback misses them. Conversely, the
    3-repeat write-hash fallback (`FindPeriod(hashes, 120)`) can fire early
    on progressive 4-bar ostinato riffs whose driver state has not repeated
    (Terminator 2 stage themes cutting at 2.1-3.2 s loops).
-2. **Time per game.** SML takes 11-16 min, almost all of it captures that
-   hit the cap (garbage music values and unlooped tracks). Ideas: once a
-   community rip lists the values of a queue, capture those first and the
-   rest with a short cap; stop a capture early when its writes stop matching
-   any plausible music (e.g. writes to unused registers, silence).
+2. **Time per game.** SML took 11–16 minutes in earlier runs, mostly
+   spent on invalid requests and tracks that reached the cap. Try
+   prioritizing IDs known from community sets and using a shorter cap
+   for the rest. Investigate stopping early on sustained silence or
+   writes to unused registers.
 3. **Re-check every test ROM** with the current engine and record the
-   results here: Tetris (found DFE0/DFE8/DFF0/DFF8, rebased on `DFE8 = FF`,
-   138 sounds, too many musics), Kirby (GB), SMB1, Zelda, SML2.
-4. **Effect names.** Community rips name music only. Built-in profiles
-   keyed by ROM CRC name effects (Link's Awakening, from its disassembly);
-   more need a disassembly with named constants or curation by ear. Naming
-   them from the code that requests them (e.g. the request next to a BCD
-   increment of a counter) does not generalise.
+   results here. Include Kirby (GB), SMB1, Zelda, SML2 and Tetris.
+   An earlier Tetris run found DFE0/DFE8/DFF0/DFF8, rebased on
+   `DFE8 = FF` and classified too many of the 138 sounds as music.
+4. **Effect names.** Community sets often leave effects unnamed. Built-in
+   profiles keyed by ROM CRC can fill gaps, as in Link's Awakening.
+   More games need a disassembly with named constants or curation by ear.
+   Inferring names from nearby code, such as a BCD counter increment,
+   does not generalize.
 5. **NSF rips without playlists** (SMB3, Zelda): names now come from the
    vgmrips.net pack when there is one (Zelda: all 15; SMB3 has a pack but
    is not re-checked yet). Look for NSFe sets (`tlbl` chunk) for games

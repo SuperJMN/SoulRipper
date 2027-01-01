@@ -11,7 +11,7 @@ internal sealed record Gd3(string Track, string Game, string System, string Auth
 //  - NES APU (command 0xB4, clock at 0x84, DMC blocks 0xC2)
 //  - Game Boy DMG (command 0xB3, clock at 0x80)
 //  - Sega Mega Drive YM2612 (0x52/0x53, clock at 0x2C) + SN76489 PSG (0x50, clock at 0x0C)
-internal static class VgmWriter
+internal static partial class VgmWriter
 {
     public const int SampleRate = 44100;
     private const int Header = 0x100;
@@ -148,22 +148,10 @@ internal static class VgmWriter
         }
         data.Add(0x66);
 
-        var tag = Gd3Block(gd3);
-        var file = new byte[Header + data.Count + tag.Length];
-        "Vgm "u8.CopyTo(file);
+        var file = CreateFile(gd3, data.Count, totalSamples, loopOffset, loopSamples);
+        data.CopyTo(file, Header);
         void Put(int offset, int value) => BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(offset), value);
-        var gd3Position = Header + data.Count;
-        Put(0x04, file.Length - 4);
-        Put(0x08, 0x161);
-        Put(0x14, gd3Position - 0x14);
-        Put(0x18, totalSamples);
-        if (loopOffset is { } lo)
-        {
-            Put(0x1C, Header + lo - 0x1C);
-            Put(0x20, totalSamples - loopSamples);
-        }
         Put(0x24, chip.Rate);
-        Put(0x34, Header - 0x34);
         Put(chip.ClockOffset, chip.Clock);
         if (chip.SecondClock > 0)
         {
@@ -175,7 +163,26 @@ internal static class VgmWriter
                 file[0x2A] = 16;
             }
         }
-        data.CopyTo(file, Header);
+        return file;
+    }
+
+    private static byte[] CreateFile(Gd3 gd3, int length, int totalSamples, int? loopOffset, int loopSamples)
+    {
+        var tag = Gd3Block(gd3);
+        var file = new byte[Header + length + tag.Length];
+        "Vgm "u8.CopyTo(file);
+        void Put(int offset, int value) => BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(offset), value);
+        var gd3Position = Header + length;
+        Put(0x04, file.Length - 4);
+        Put(0x08, 0x161);
+        Put(0x14, gd3Position - 0x14);
+        Put(0x18, totalSamples);
+        if (loopOffset is { } lo)
+        {
+            Put(0x1C, Header + lo - 0x1C);
+            Put(0x20, totalSamples - loopSamples);
+        }
+        Put(0x34, Header - 0x34);
         tag.CopyTo(file, gd3Position);
         return file;
     }

@@ -6,7 +6,11 @@ for music. No per-game setup: it finds how the game asks its sound driver for
 sounds by itself, and names the tracks from community rips when it can find them
 online.
 
-The VGMs store the raw sound-chip register writes (including sub-frame YM2612
+**Super NES** music extraction supports the N-SPC driver layout in *The
+Legend of Zelda: A Link to the Past* (USA). It produces both [SPC and stereo
+VGZ files](#super-nes).
+
+On NES, Game Boy and Mega Drive, the VGMs store the raw sound-chip register writes (including sub-frame YM2612
 DAC timing on Mega Drive), so playback is **cycle-exact** on any compatible
 player (foobar2000/Winamp + vgmstream, Benben, NSFPlay/SameBoy/Nuked OPN2
 cores, etc.).
@@ -29,7 +33,7 @@ dnx SoulRipper.Tool game.gb
 soulripper "Super Mario Land (World).gb"
 ```
 
-The ROM can be a `.nes`, `.gb`, `.gbc`, `.md`, `.bin`, `.gen` or `.smd` file,
+The ROM can be a `.nes`, `.sfc`, `.smc`, `.gb`, `.gbc`, `.md`, `.bin`, `.gen` or `.smd` file,
 or a zip/7z holding one.
 Output goes to a folder named after the game:
 
@@ -54,9 +58,42 @@ Output goes to a folder named after the game:
 
 A run takes from under a minute to a few minutes, depending on the game.
 
+### Super NES
+
+Install [Game_Music_Emu](https://github.com/libgme/game-music-emu) 0.6.3
+or later as a shared library (`libgme0` on Debian/Ubuntu). Then run
+
+```bash
+soulripper "A Link to the Past.zip" --out zelda
+```
+
+SoulRipper reads the SPC uploads from the cartridge, locates the song table
+in the driver's code and applies alternate banks over the initial image.
+It preserves the song request on port 0 during driver startup. For a looping
+song, two additional runs stop at the repeat point and at the jump. The
+first differing samples locate the intro and loop in the original mix.
+
+- `music/` holds stereo VGZ files (or VGM with `--vgm`). The
+  [VGM specification](https://github.com/vgmrips/vgmplay-legacy/blob/master/VGMPlay/vgmspec171.txt)
+  has no S-DSP device. The files carry the rendered 32 kHz, 16-bit mix
+  on two YMZ280B voices. Use a player with YMZ280B support such as
+  [libvgm](https://github.com/ValleyBell/libvgm). Tracks longer than
+  131 seconds use two chips. These files are much larger than register logs.
+- `spc/` holds playable SPC snapshots with the driver, samples and sequences.
+  Each file keeps the intro and loop lengths in xid6 tags for conversion
+  with SoulConverter. It can also play individual voices in an SPC player.
+- `sounds.json` and `profile.json` use the CPU-side port address `0x2140`
+  and the song ID. Names for the USA Zelda ROM come from a built-in profile.
+
+SNES support is offline and music-only. It handles the N-SPC upload and
+phrase format above. Other drivers, sound effects and the advanced emulator
+commands are unsupported. The capture limit is 240 seconds by default,
+adjustable with `--max-seconds` from 1 to 262 seconds. The command accepts
+`.sfc` and `.smc`, including a 512-byte copier header.
+
 ## How it works
 
-Games ask their sound driver for a sound by writing its ID into a RAM byte
+On NES, Game Boy and Mega Drive, games ask their sound driver for a sound by writing its ID into a RAM byte
 the driver polls. SoulRipper finds those bytes without knowing the game:
 
 1. **Analysis.** Run the game and note which code writes the sound chip (the

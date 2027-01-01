@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using SoulRipper.Hints;
 using SoulRipper.Machines;
 using SoulRipper.Output;
+using SoulRipper.Snes;
 
 namespace SoulRipper;
 
@@ -41,9 +42,10 @@ internal static class Program
         Console.Error.WriteLine(
             """
             SoulRipper: rips the music, jingles and sound effects of a NES, Game Boy or Mega Drive ROM to VGM.
+            Super NES: music from supported N-SPC ROMs to stereo VGM and SPC (requires libgme).
 
             usage:
-              soulripper <rom> [options]          rom: .nes, .gb, .gbc, .md, .bin, .gen, .smd, or a zip/7z holding one
+              soulripper <rom> [options]          rom: .nes, .sfc, .smc, .gb, .gbc, .md, .bin, .gen, .smd, or a zip/7z holding one
 
             options:
               --out DIR          output folder (default: the game's name)
@@ -74,6 +76,13 @@ internal static class Program
     private static int Rip(Options opt)
     {
         using var rom = RomFile.Open(RomArgument(opt));
+        if (rom.SystemId == "snes")
+        {
+            var timer = Stopwatch.StartNew();
+            var result = SnesRip.Run(rom, opt, Log);
+            PrintSummary(result.Entries, result.Directory, timer.Elapsed);
+            return 0;
+        }
         var builtIn = opt.Get("profile") is null ? Profile.ForRom(File.ReadAllBytes(rom.Path)) : null;
         if (builtIn is not null)
             Console.WriteLine("Using the built-in profile for this ROM");
@@ -331,6 +340,7 @@ internal static class Program
     internal static IMachine OpenMachine(string rom, bool pal = false) =>
         Path.GetExtension(rom).ToLowerInvariant() switch
         {
+            ".smc" or ".sfc" => throw new ArgumentException("SNES supports the rip command only"),
             ".nes" => new NesMachine(rom, pal),
             ".gb" or ".gbc" => new GameBoyMachine(rom),
             ".md" or ".bin" or ".gen" or ".smd" => new MegaDriveMachine(rom, pal),

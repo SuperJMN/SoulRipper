@@ -29,6 +29,12 @@ https://github.com/SuperJMN/Zafiro.MegaDrive.Debug (MIT)
 
 - **mdSharp** by Paul Demers (https://github.com/PaulMDemers/mdSharp). MIT License.
 
+## Game_Music_Emu
+
+Super NES rendering uses a separately installed copy of
+[Game_Music_Emu](https://github.com/libgme/game-music-emu) through its C API.
+SoulRipper does not bundle the shared library.
+
 ## Online data
 
 At run time, SoulRipper downloads (and caches) data it does not bundle: the

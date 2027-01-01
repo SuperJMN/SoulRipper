@@ -17,6 +17,7 @@ internal static class RipWriter
     public static readonly Dictionary<string, string> SystemNames = new()
     {
         ["nes"] = "NES / Famicom",
+        ["snes"] = "Super Nintendo Entertainment System",
         ["gb"] = "Game Boy",
         ["md"] = "Sega Mega Drive / Genesis",
     };
@@ -53,12 +54,23 @@ internal static class RipWriter
             var path = Path.Combine(outDir, file);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             var vgm = VgmWriter.Encode(rip.System, s.Init, s.Writes, s.Frames, s.LoopStart, gd3, samples: s.Samples, pal: rip.Pal, writeOffsets: s.WriteOffsets);
-            using (var stream = File.Create(path))
-            using (Stream output = compress ? new GZipStream(stream, CompressionLevel.SmallestSize) : stream)
-                output.Write(vgm);
+            WriteVgm(path, vgm, compress);
             entries.Add(new RipEntry(s, name, file, suspect, seconds, loopSeconds));
         }
 
+        WriteIndex(rip, entries, outDir);
+        return entries;
+    }
+
+    internal static void WriteVgm(string path, byte[] vgm, bool compress)
+    {
+        using var stream = File.Create(path);
+        using Stream output = compress ? new GZipStream(stream, CompressionLevel.SmallestSize) : stream;
+        output.Write(vgm);
+    }
+
+    internal static void WriteIndex(RipResult rip, List<RipEntry> entries, string outDir)
+    {
         var options = new JsonSerializerOptions { WriteIndented = true };
         File.WriteAllText(Path.Combine(outDir, "sounds.json"), new JsonObject
         {
@@ -67,7 +79,6 @@ internal static class RipWriter
             ["sounds"] = new JsonArray(entries.Select(e => (JsonNode)Json(e)).ToArray()),
         }.ToJsonString(options));
         File.WriteAllText(Path.Combine(outDir, "profile.json"), DraftProfile(rip, entries).ToJsonString(options));
-        return entries;
     }
 
     private static string? NameOf(Sound s, IReadOnlyDictionary<string, string> names) =>

@@ -1,10 +1,14 @@
 # Generated output (derived from copyrighted ROMs)
 /out/
 *.vgm
+*.vgz
+*.spc
 *.wav
 
 # ROMs (never commit copyrighted game data)
 *.nes
+*.smc
+*.sfc
 *.gb
 *.gbc
 *.zip

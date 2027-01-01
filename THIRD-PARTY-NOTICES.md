@@ -37,6 +37,8 @@ SoulRipper does not bundle the shared library.
 
 ## Online data
 
-At run time, SoulRipper downloads (and caches) data it does not bundle: the
-No-Intro DAT files from libretro-database and NSF/GBS rip sets from
-joshw.info. That data belongs to its respective authors.
+Online hints can download and cache No-Intro DAT files from
+libretro-database, NSF and GBS sets from joshw.info and VGM packs from
+vgmrips.net. The package excludes these data files. They belong to their
+respective authors. Use `--offline` to disable lookups. Super NES
+extraction always runs offline.
